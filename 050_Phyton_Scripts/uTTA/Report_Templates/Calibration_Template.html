@@ -388,10 +388,18 @@
                                             <tr><th>Parameter</th><th>Value</th></tr>
                                         </thead>
                                         <tbody>
-                                            <tr><td>Offset</td><td>{{'%.4f' | format(ch_data['Offset'] * 1000|float)}} mV</td></tr>
-                                            <tr><td>Linear Gain</td><td>{{ '%.4f' | format(ch_data['LinGain'] * 1000) }} mV/K</td></tr>
-                                            <tr><td>Quadratic Gain</td><td>{{ '%.4f' | format(ch_data['QuadGain'] * 1000) }} mV²/K</td></tr>
+                                            <tr><td>Offset</td><td>{{'%.4f' | format(ch_data['Offset'] |float)}} °C</td></tr>
+                                            <tr><td>Linear Gain</td><td>{{ '%.4f' | format(ch_data['LinGain']) }} K/V</td></tr>
+                                            <tr><td>Quadratic Gain</td><td>{{ '%.4f' | format(ch_data['QuadGain']) }} K²/V</td></tr>
                                             <tr><td>Coefficient of determination</td><td>{{ '%.4f' | format(ch_data['R2']) }}</td></tr>
+                                            {% if 'CalVersion' in ch_data %}
+                                                <tr><td>Calibration Method</td><td>{{ch_data['CalVersion']}}</td></tr>
+
+                                            {% endif %}
+                                            {% if 'CalDate' in ch_data %}
+                                                <tr><td>Calibration Date</td><td>{{ch_data['CalDate']}}</td></tr>
+                                            {% endif %}
+
                                         </tbody>
                                     </table>
                                 </div>
@@ -423,8 +431,8 @@
                                 <tr><th>Parameter</th><th>Value</th></tr>
                             </thead>
                             <tbody>
-                                <tr><td>Device Name</td><td>{{ Measurement_Info['DeviceVersion'] }}</td></tr>
-                                <tr><td>File Version</td><td>{{ Measurement_Info['FileVersion'] }}</td></tr>
+                                <tr><td>Device Name</td><td>{{ DeviceVersion }}</td></tr>
+                                <tr><td>File Version</td><td>{{ FileVersion}}</td></tr>
                                 <tr><td>Sense Current</td><td>{{'%.3f' | format(I_Sense*1000|float) }} mA</td></tr>
                             </tbody>
                         </table>
