@@ -114,6 +114,26 @@ class ConfigManager:
             # Equivalent to: section_obj.cal_file_path = ttk.StringVar(value=default)
             setattr(section_obj, attr_name, var_type(value=default))
 
+
+    def __getattr__(self, name: str) -> Any:
+        """Retrieves a dynamically created config section attribute.
+
+        Args:
+            name (str): Name of the requested configuration section.
+
+        Returns:
+            Any: Dynamically created ConfigSection instance.
+
+        Raises:
+            AttributeError: If the requested section does not exist.
+        """
+        # Delegate dynamically created section attributes to the instance dictionary
+        try:
+            return self.__dict__[name]
+        except KeyError as err:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'") from err
+
+        
     def load(self) -> None:
         """Reads the INI file from disk and populates the Tkinter variables.
 
