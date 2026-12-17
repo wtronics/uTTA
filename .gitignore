@@ -25,3 +25,4 @@
 /050_Phyton_Scripts/uTTA/.venv
 050_Phyton_Scripts/uTTA/install_log.txt
 /050_Phyton_Scripts/uTTA/tests
+*__pycache__/
