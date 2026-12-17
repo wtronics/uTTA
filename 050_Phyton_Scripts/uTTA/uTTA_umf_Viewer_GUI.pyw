@@ -1,23 +1,47 @@
-import matplotlib
-import tkinter as tk
-import ttkbootstrap as ttk
-import library.uTTA_data_processing as udProc
-import library.uTTA_data_plotting as udPlot
-import tkinter.messagebox as messagebox
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+Module Name:    uTTA_umf_Viewer_GUI.pyw
+Description:    Quick viewer application for inspecting uTTA measurement files (*.umf)
+                and channel metadata.
+
+Author:         wtronics
+Date:           13.12.2026
+Version:        2.0.0
+"""
+
 import logging
+from pathlib import Path
+import tkinter as tk
+from tkinter import messagebox
+import matplotlib
+import ttkbootstrap as ttk
+
+from plotting.plot_engine import UttaPlotData
+from processing.pipeline import UttaZthProcessing
+from utils.file_helpers import select_file, split_file_path
 
 matplotlib.use("TkAgg")
 
 DataFile = ""
 Debug_LoggingLevel = logging.INFO
 
+
 class UmfViewerApp(ttk.Window):
-    def __init__(self):
+    """Main window for viewing raw and processed uTTA measurement files."""
+
+    def __init__(self) -> None:
+        """Initializes the viewer GUI and data pipeline."""
         super().__init__()
-        # self.hdpi = False
+
+        ui_dir = Path(__file__).resolve().parent
+        # self.config_dir = ui_dir / "config" / "Postprocess_Calibration_Measurement.ini"
+        log_path = ui_dir / "log" / "umf_Viewer.log"
+
 
         self.logger = logging.getLogger(__name__)
-        logging.basicConfig(filename=f"{__file__.replace(".pyw",".log")}", level=logging.WARNING, format="%(asctime)s  %(levelname)s | %(message)s")     # %(module)s::%(funcName)s |
+        logging.basicConfig(filename=log_path, level=logging.WARNING, format="%(asctime)s  %(levelname)s | %(message)s", )
         logging.getLogger("__main__").setLevel(Debug_LoggingLevel)
         self.title("uTTA umf-Viewer")
         self.geometry("1480x1000")
@@ -25,10 +49,9 @@ class UmfViewerApp(ttk.Window):
         screen_dpi = self.winfo_fpixels("1i")
         geometry = self.winfo_geometry()
         print(f"DPI: {screen_dpi}, Geometry: {geometry}")
-        self.protocol("WM_DELETE_WINDOW", self.on_closing)  # window closing event
+        self.protocol("WM_DELETE_WINDOW", self.on_closing)
 
-        self.utta_data = udProc.UttaZthProcessing(self.logger)
-
+        self.utta_data = UttaZthProcessing(self.logger)
         self.raw_mode = 0
 
         matplotlib.rcParams["axes.labelsize"] = 9
@@ -58,8 +81,6 @@ class UmfViewerApp(ttk.Window):
         self.frm_meas_data = ttk.Frame(master=self.frm_left, style="secondary.TFrame")
         self.frm_meas_data.pack(fill=tk.BOTH, padx=10, pady=10)
 
-        # self.meas_meta_dummy = ttk.Frame(master=self.frm_meas_data, width=336, height=846, style="info.TFrame")
-        # self.meas_meta_dummy.place(x=7, y=7)
         self.meas_meta_data = ttk.Label(master=self.frm_meas_data, anchor=tk.W, style="inverse-info", wraplength=330)
         self.meas_meta_data.configure(text="")
         self.meas_meta_data.pack(fill=tk.X, padx=10, pady=10)
@@ -85,27 +106,23 @@ class UmfViewerApp(ttk.Window):
 
         matplotlib.rcParams["axes.labelsize"] = 8
         matplotlib.rcParams["legend.fontsize"] = 7
-        #matplotlib.rcParams["axes.grid"] = "both"
         matplotlib.rcParams["font.size"] = 11
         matplotlib.rcParams["xtick.labelsize"] = 8
         matplotlib.rcParams["ytick.labelsize"] = 8
 
-        self.view_plots = udPlot.UttaPlotData(self.frm_plot_area, (990, 850), 3, 2)
+        self.view_plots = UttaPlotData(self.frm_plot_area, (990, 850), 3, 2)
         self.paned.add(self.frm_right)
         self._setup_plot_mapping()
 
         self.update_all_plots()
         self.update()
 
-
-    def _setup_plot_mapping(self):
-        # defines a flexible mapping of callback functions (which return data and plot configurations) to the subplots
-
-        # (Axis-Index, Config Callback function)
-        if not  self.utta_data.meta_data.FlagTSPCalibrationFile and self.raw_mode  == 0:
+    def _setup_plot_mapping(self) -> None:
+        """Maps plot configuration builders from `UttaZthProcessing` to subplot grid cells."""
+        if not self.utta_data.meta_data.FlagTSPCalibrationFile and self.raw_mode == 0:
             if self.view_plots.cols < 2:
                 self.view_plots.add_column()
-                
+
             self.view_plots.add_plot_mapping(row=0, col=0, config_func=self.utta_data.add_input_tsp_measure_curve_plot)
             self.view_plots.add_plot_mapping(row=1, col=0, config_func=self.utta_data.add_input_current_measure_curve_plot)
             self.view_plots.add_plot_mapping(row=0, col=1, config_func=self.utta_data.add_tsp_measure_cooling_curve_plot)
@@ -118,85 +135,87 @@ class UmfViewerApp(ttk.Window):
             self.view_plots.add_plot_mapping(row=1, col=0, config_func=self.utta_data.add_input_current_measure_curve_plot)
             self.view_plots.add_plot_mapping(row=2, col=0, config_func=self.utta_data.add_thermocouple_plot)
 
-    def update_all_plots(self):
+    def update_all_plots(self) -> None:
+        """Updates metadata summary text and refreshes all subplot configurations."""
+        if self.utta_data.meta_data.FlagImportSucessful:
+            meta = self.utta_data.meta_data
+            start_date = meta.Measurement["StartDate"]
+            start_time = meta.Measurement["StartTime"]
 
-        if self.utta_data.flag_import_successful:
+            meta_str = f"File Name: {DataFile}\n"
+            meta_str += f"Measurement started: {start_date} {start_time}\n\n"
 
-
-            MetaString = f"File Name: {DataFile}\n"
-            MetaString += f"Measurement started: {self.utta_data.meta_data.Measurement["StartDate"]} {self.utta_data.meta_data.Measurement["StartTime"]}\n\n"
-
-            if self.utta_data.meta_data.FlagTSPCalibrationFile:
-                MetaString += "** TSP CALIBRATION MEASUREMENT **\n\n"
-                MetaString += f"Measurement Time:\t{self.utta_data.meta_data.TPreheat / 60:.2f} min\n"
+            if meta.FlagTSPCalibrationFile:
+                meta_str += "** TSP CALIBRATION MEASUREMENT **\n\n"
+                meta_str += f"Measurement Time:\t{meta.TPreheat / 60:.2f} min\n"
             else:
-                MetaString += f"PreHeating Time:\t{self.utta_data.meta_data.TPreheat / 60:.2f} min\n"
-                MetaString += f"Heating Time:\t{self.utta_data.meta_data.THeating / 60:.2f} min\n"
-                MetaString += f"Cooling Time:\t{self.utta_data.meta_data.TCooling / 60:.2f} min\n\n"
+                meta_str += f"PreHeating Time:\t{meta.TPreheat / 60:.2f} min\n"
+                meta_str += f"Heating Time:\t{meta.THeating / 60:.2f} min\n"
+                meta_str += f"Cooling Time:\t{meta.TCooling / 60:.2f} min\n\n"
 
-            MetaString += "No. Name\tOffset\t\tGain\n"
-            MetaString += (f"00:  {self.utta_data.meta_data.Channels["TSP0"]["Name"]:17s}"
-                           f"{self.utta_data.meta_data.Channels["TSP0"]["Offset"] * 1000:.1f}mV\t"
-                           f"{self.utta_data.meta_data.Channels["TSP0"]["LinGain"] * 1000:.2f}mV/K\n")
-            if not "OFF" in self.utta_data.meta_data.Channels["TSP1"]["Name"]:
-                MetaString += (f"01:  {self.utta_data.meta_data.Channels["TSP1"]["Name"]:17s}"
-                               f"{self.utta_data.meta_data.Channels["TSP1"]["Offset"] * 1000:.1f}mV\t"
-                               f"{self.utta_data.meta_data.Channels["TSP1"]["LinGain"] * 1000:.2f}mV/K\n")
-                
-            if not "OFF" in self.utta_data.meta_data.Channels["TSP2"]["Name"]:
-                MetaString += (f"02:  {self.utta_data.meta_data.Channels["TSP2"]["Name"]:17s}"
-                               f"{self.utta_data.meta_data.Channels["TSP2"]["Offset"] * 1000:.1f}mV\t"
-                               f"{self.utta_data.meta_data.Channels["TSP2"]["LinGain"] * 1000:.2f}mV/K\n")
+            meta_str += "No. Name\tOffset\t\tGain\n"
 
-            MetaString += f"\nSense Current:\t{self.utta_data.meta_data.Isense * 1000:.2f} mA\n"
-            if not self.utta_data.meta_data.FlagTSPCalibrationFile and self.raw_mode == 0:
-                MetaString += f"Heating Current:\t{self.utta_data.i_heat:.3f} A\n"
-                MetaString += f"Heating Power:\t{self.utta_data.p_heat:.3f} W\n"
-            
-            # Updates all Plots based on their PlotConfiguration.
+            for ch_idx in range(0, meta.UseableChannels):
+                ch_name = f"TSP{ch_idx}"
+                ch_data = meta.Channels[ch_name]
+
+                if "OFF" not in ch_data.channel_name:
+                    meta_str += f"{ch_name}: {ch_data}\n"
+
+            meta_str += f"\nSense Current:\t{meta.Isense * 1000:.2f} mA\n"
+            if not meta.FlagTSPCalibrationFile and self.raw_mode == 0:
+                meta_str += f"Heating Current:\t{self.utta_data.zth_result.i_heat:.3f} A\n"
+                meta_str += f"Heating Power:\t{self.utta_data.zth_result.p_heat:.3f} W\n"
+
             self.view_plots.update_plots()
+            self.meas_meta_data.configure(text=meta_str)
 
+    def _run_cooling_pipeline(self) -> None:
+        """Executes cooling extraction, start voltages, and initial start interpolation."""
+        self.utta_data.calculate_cooling_curve()
+        if self.utta_data.flag_cooling_curve_calculated:
+            self.utta_data.calculate_tsp_start_voltages()
+            self.utta_data.interpolate_zth_curve_start()
+            self.view_plots.add_vertical_line(
+                row=2,
+                col=1,
+                x=0.0,
+                color="red",
+                linestyle="--",
+                linewidth=2,
+                label="Zero Current Time",
+            )
 
-
-
-            self.meas_meta_data.configure(text=MetaString)
-
-    def read_measurement_file_callback(self):
+    def read_measurement_file_callback(self) -> None:
+        """Opens file selector, imports measurement, and computes cooling curves."""
         global DataFile
-        measfilename = udProc.select_file("Select the measurement file",
-                                          (("uTTA Measurement Files", "*.umf"), ("Text-Files", "*.txt"), ("All files", "*.*")))
-        if len(measfilename) > 0:  # check if string is not empty
-
-            
-            DataFile, data_file_no_ext, file_path = udProc.split_file_path(measfilename)
+        measfilename = select_file("Select the measurement file",
+                                   (("uTTA Measurement Files", "*.umf"), ("Text-Files", "*.txt"), ("All files", "*.*")), )
+        if len(measfilename) > 0:
+            DataFile, _, _ = split_file_path(measfilename)
             self.utta_data.import_data(measfilename, raw_mode=self.raw_mode)
-            if self.utta_data.flag_import_successful:
 
-                self.lbl_helpbar.configure(text=f"File: {DataFile} was successfully imported.", bootstyle="inverse-success")
+            if self.utta_data.meta_data.FlagImportSucessful:
+                self.lbl_helpbar.configure(text=f"File: {DataFile} was successfully imported.",
+                                           bootstyle="inverse-success", )
                 self.frm_help_bar.configure(bootstyle="success")
-
                 self.view_plots.clear_decorations()
 
-                if not self.utta_data.meta_data.FlagTSPCalibrationFile and self.raw_mode==0:
-                    self.utta_data.calculate_cooling_curve()
+                if not self.utta_data.meta_data.FlagTSPCalibrationFile and self.raw_mode == 0:
+                    self._run_cooling_pipeline()
 
-                    self.utta_data.calculate_tsp_start_voltages()
-
-                    self.utta_data.interpolate_zth_curve_start()
-
-                    self.view_plots.add_vertical_line(row=2, col=1, x=0.0, color="red", linestyle="--", linewidth=2, label="Zero Current Time")
-                    
                 self._setup_plot_mapping()
-
                 self.update_all_plots()
         else:
             self.lbl_helpbar.configure(text=f"File: {DataFile} was not imported.", style="inverse-danger")
             self.frm_help_bar.configure(style="danger")
 
-    def on_closing(self):
+    def on_closing(self) -> None:
+        """Confirms window closure and destroys the viewer."""
         if messagebox.askokcancel("Quit", "Do you want to quit?"):
             self.destroy()
 
-app = UmfViewerApp()
 
-app.mainloop()
+if __name__ == "__main__":
+    app = UmfViewerApp()
+    app.mainloop()

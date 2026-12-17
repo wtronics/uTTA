@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 
 """
-Module Name:    uTTA_data_export.py
-Description:    uTTA Data exporting utilities.
+Module Name:    exporters.py
+Description:    uTTA Data exporting utilities for various file formats
                 This is a collection of export functions for various tasks:
                 - Export of raw diode voltages.
                 - Generation of t3i-files as intermediate files between uTTA_Postprocess_Measurement_GUI and uTTA_Zth_Comparison_GUI.
@@ -11,7 +11,7 @@ Description:    uTTA Data exporting utilities.
 
 Author:         wtronics
 Email:          169440509+wtronics@users.noreply.github.com
-Date:           28.09.2025 (moved)
+Date:           30.11.2026
 Version:        $VERSION$
 
 --------------------------------------------------------------------------
@@ -30,29 +30,29 @@ https://creativecommons.org/licenses/by-nc-sa/4.0/
 """
 
 from typing import Any
+from utils.array_helpers import compress_array, find_nearest
+from core.models import UTTAMetaData
 import numpy as np
-import library.uTTA_data_processing as ud_proc
 
 
-
-def write_diode_voltages(timebase: np.ndarray, adc: np.ndarray, headername: str, filename: str) -> None:
+def export_diode_voltages(timebase: np.ndarray, u_diode: np.ndarray, headername: str, filename: str) -> None:
     """Writes raw diode voltages of the cooling curve to a tab-separated text file.
 
     Only exports the diode voltage of the heated diode.
 
     Args:
         timebase (np.ndarray): Raw measurement timebase array.
-        adc (np.ndarray): Raw measurement data matrix of the heated TSP.
+        u_diode (np.ndarray): Raw measurement data matrix of the heated TSP.
         headername (str): Label for the heated TSP column header.
         filename (str): Target export file path including extension.
     """
     dio_voltage_max_lines = len(timebase)
     diode_output = np.zeros(shape=(2, dio_voltage_max_lines))
     diode_output[0, :] = timebase[0:dio_voltage_max_lines]
-    diode_output[1, :] = adc[0, 0:dio_voltage_max_lines]
+    diode_output[1, :] = u_diode[0, 0:dio_voltage_max_lines]
     diode_output = np.transpose(diode_output)
 
-    np.savetxt(filename, diode_output, delimiter="\t", fmt="%1.4e", newline="\n", header=f"Time\t{headername}")
+    np.savetxt(filename, diode_output, delimiter="\t", fmt="%1.4e", newline="\n", header=f"Time\t{headername}", comments="")
 
 
 def export_t3i_file(timebase: np.ndarray, zth: np.ndarray, headername: str, filename: str) -> None:
@@ -81,7 +81,7 @@ def export_t3i_file(timebase: np.ndarray, zth: np.ndarray, headername: str, file
         header=f"Time\t{headername}")
 
 
-def export_tdim_master_file(timebase: np.ndarray, zth: np.ndarray, meta_data: Any,
+def export_tdim_master_file(timebase: np.ndarray, zth: np.ndarray, meta_data: UTTAMetaData,
     p_heat: float, filename: str, tdim_data_limit: int = 49999,
     t_reduce_data: float = 100.0) -> None:
     """Exports measurement data compatible with the JESD51-14 TDIM Master software.
@@ -96,10 +96,10 @@ def export_tdim_master_file(timebase: np.ndarray, zth: np.ndarray, meta_data: An
         t_reduce_data (float): Threshold time above which data is compressed. Defaults to 100.0.
     """
     if meta_data is not None:
-        tsp0_name = meta_data.Channels["TSP0"]["Name"]
-        start_date = meta_data.Measurement["StartDate"]
-        start_time = meta_data.Measurement["StartTime"]
-        lin_gain = meta_data.Channels["TSP0"]["LinGain"]
+        tsp0_name = meta_data.Channels["TSP0"].channel_name
+        start_date = meta_data.Measurement.get("StartDate", "01.01.2025")
+        start_time = meta_data.Measurement.get("StartTime", "00:00:00")
+        lin_gain = meta_data.Channels["TSP0"].coeffs[1]
 
         header = f"# Transient Dual Interface Measurement: {tsp0_name}\n"
         header += f"# Measurement Date: {start_date}\n"
@@ -112,7 +112,7 @@ def export_tdim_master_file(timebase: np.ndarray, zth: np.ndarray, meta_data: An
         header += "DATA\n"
         header += "#Time [s]        Usens [V]"
 
-        reduce_above_idx = int(ud_proc.find_nearest(timebase, t_reduce_data))
+        reduce_above_idx = int(find_nearest(timebase, t_reduce_data))
 
         if t_reduce_data > 0 and len(timebase) > reduce_above_idx:
             remaining_samples = max(0, tdim_data_limit - reduce_above_idx)
@@ -151,7 +151,7 @@ def export_tdim_master_file(timebase: np.ndarray, zth: np.ndarray, meta_data: An
             comments="",
         )
 
-def export_zth_curve(timebase: np.ndarray, zth: np.ndarray, meta_data: Any, samples_decade: int, p_heat: float, filename: str) -> None:
+def export_zth_curve(timebase: np.ndarray, zth: np.ndarray, meta_data: UTTAMetaData, samples_decade: int, p_heat: float, filename: str) -> None:
     """Exports logarithmic-sampled Zth curves to a tab-separated text file.
     Decimal separator is point!
 
@@ -172,10 +172,9 @@ def export_zth_curve(timebase: np.ndarray, zth: np.ndarray, meta_data: Any, samp
         return
 
     if meta_data is not None:
-        tsp0_name = meta_data.Channels["TSP0"]["Name"]
-        start_date = meta_data.Measurement["StartDate"]
-        start_time = meta_data.Measurement["StartTime"]
-
+        tsp0_name = meta_data.Channels["TSP0"].channel_name
+        start_date = meta_data.Measurement.get("StartDate", "01.01.2027")
+        start_time = meta_data.Measurement.get("StartTime", "00:00:00")
         header = f"# Transient Dual Interface Measurement: {tsp0_name}\n"
         header += f"# Measurement Date: {start_date}\n"
         header += f"# Measurement Time: {start_time}\n"
@@ -205,41 +204,3 @@ def export_zth_curve(timebase: np.ndarray, zth: np.ndarray, meta_data: Any, samp
         np.savetxt( filename, zth_output, delimiter="\t", newline="\n", fmt="%1.4e", header=header, comments="")
 
 
-def compress_array(arr: np.ndarray, length: int) -> list[float] | np.ndarray:
-    """Compresses a given input array into an array of a specified maximum length.
-
-    If the input array is shorter than the desired length, the original array is returned.
-    To compress, the algorithm splits the input array into equal segments and averages each.
-
-    Args:
-        arr (np.ndarray): One-dimensional input array to compress.
-        length (int): Desired maximum output length.
-
-    Returns:
-        list[float] | np.ndarray: Compressed array as a list or original array.
-
-    Raises:
-        ValueError: If length is a negative integer.
-    """
-    if not isinstance(length, int) or length < 0:
-        raise ValueError("Input 'length' must be a non-negative integer.")
-    if length == 0:
-        return []
-    if length >= len(arr):
-        return list(arr)
-
-    compressed_arr: list[float] = []
-    ratio = len(arr) / length
-
-    for i in range(length):
-        start_index = int(i * ratio)
-        end_index = int((i + 1) * ratio)
-        end_index = min(end_index, len(arr))
-
-        segment = arr[start_index:end_index]
-        if len(segment) == 0:
-            compressed_arr.append(0.0)
-        else:
-            compressed_arr.append(float(np.mean(segment)))
-
-    return compressed_arr

@@ -6,8 +6,8 @@ Module Name:    uTTA_Postprocess_Measurement_GUI.py
 Description:    A graphical user interface to provide a easy to use application for postprocessing measurement data from the uTTA device
                 - Import of the measurement file via file dialog
                 - Visualisation of the full measurement and the cooling section in plots for voltage and current
-                - Interpolation dialog to tune the interpolation section of the heated JUT at the start of the cooling section
-                - Iterative deconvolution of the calculated Zth curve by using the bayes iteration algorithm
+                - Extrapolation dialog to tune the extrapolation section of the heated JUT at the start of the cooling section
+                - Deconvolution and structure function calculation via PyRth
                 - Fitting dialog to generate fitted RC models as Foster and Cauer models.
 
 Author:         wtronics
@@ -31,21 +31,23 @@ https://creativecommons.org/licenses/by-nc-sa/4.0/
 """
 """uTTA Postprocess Measurement GUI Application."""
 
-import os
-import logging
-import matplotlib
-
-import numpy as np
-import tkinter as tk
-import ttkbootstrap as ttk
-import library.uTTA_data_processing as udProc
-import library.uTTA_Postprocess_Measurement_Interpol_Widget as uttaInterpolWidget
-import library.uTTA_Postprocess_Measurement_Widgets as uttaWidgets
-
 from datetime import datetime
-from typing import Any
+import logging
+import os
+from pathlib import Path
+import tkinter as tk
 from tkinter import filedialog as fd
-from library.rc_fitting_tool_GUI import ThermalFittingWindow, print_emitted_results
+from typing import Any
+import matplotlib
+import numpy as np
+import ttkbootstrap as ttk
+
+from processing.pipeline import UttaZthProcessing
+from reporting.reporting import create_measurement_report
+import ui.dialogs.extrapolation_dialog as extrapol_widget
+from ui.dialogs.rc_fitting_tool import ThermalFittingWindow, print_emitted_results
+import ui.postprocessing_widgets as uttaWidgets
+from utils.file_helpers import select_file, split_file_path
 
 matplotlib.use("TkAgg")
 
@@ -62,11 +64,15 @@ class UmfViewerApp(ttk.Window):
     """Main application window for uTTA measurement postprocessing."""
 
     def __init__(self) -> None:
-        """ Initializes the main GUI window, layouts, widgets, and data objects."""
+        """Initializes the main GUI window, layouts, widgets, and data objects."""
         super().__init__(themename="flatly")
 
+        ui_dir = Path(__file__).resolve().parent
+        self.config_dir = ui_dir / "config" / "Postprocess_Calibration_Measurement.ini"
+        log_dir = ui_dir / "log" / "Postprocess_Calibration_Measurement.log"
+
         self.logger = logging.getLogger(__name__)
-        logging.basicConfig(filename=f"{__file__.split(".")[0]}.log", level=logging.WARNING, format="%(asctime)s  %(levelname)s | %(message)s")     # %(module)s::%(funcName)s |
+        logging.basicConfig(filename=log_dir, level=logging.WARNING, format="%(asctime)s  %(levelname)s | %(message)s", )
         logging.getLogger("__main__").setLevel(Debug_LoggingLevel)
         self.title("uTTA Measurement postprocessing GUI")
         self.geometry("1480x960")
@@ -74,7 +80,7 @@ class UmfViewerApp(ttk.Window):
         screen_dpi = self.winfo_fpixels("1i")
         geometry = self.winfo_geometry()
 
-        self.iconbitmap(r"library/uTTA_Icon.ico")
+        self.iconbitmap(r"assets/uTTA_Icon.ico")
         self.logger.info(f"DPI: {screen_dpi}, Geometry: {geometry}")
 
         self.protocol("WM_DELETE_WINDOW", self.on_closing)  # window closing event
@@ -84,10 +90,10 @@ class UmfViewerApp(ttk.Window):
         self.FileName = ""
         self.DirName = ""
 
-        self.utta_data = udProc.UttaZthProcessing(logger=self.logger)
-
-        self.utta_data.load_settings(__file__)
-        self.interp_window: Any = None
+        self.utta_data = UttaZthProcessing(logger=self.logger)
+        self.utta_data.load_settings(self.config_dir)
+        self.extrap_window: Any = None
+        self.fitted_rc_results: dict[str, Any] | None = None
 
         self.paned = ttk.Panedwindow(self, orient=tk.HORIZONTAL)
         self.paned.pack(fill=tk.BOTH, expand=True)
@@ -101,21 +107,17 @@ class UmfViewerApp(ttk.Window):
         # Measurement File Button Frame
         self.frm_file_btns = ttk.Labelframe(self.frm_left, text="Import", style="secondary.TLabelframe")
         self.frm_file_btns.pack(fill=tk.X, padx=10, pady=10)
-        self.btn_measure_file = ttk.Button(master=self.frm_file_btns,
-                                           text="Import Measurement",
-                                           command=self.read_measurement_file_callback,
-                                           style="dark")
+        self.btn_measure_file = ttk.Button(master=self.frm_file_btns, text="Import Measurement", command=self.read_measurement_file_callback, style="dark", )
         self.btn_measure_file.pack(fill=tk.X, padx=10, pady=10)
 
         self.frm_processing_btns = ttk.Labelframe(self.frm_left, text="Processing", style="secondary.TLabelframe")
-
         self.frm_processing_btns.pack(fill=tk.X, padx=10, pady=10)
-        self.btn_interpolation_setup = ttk.Button(master=self.frm_processing_btns,
-                                                  text="Interpolation Setup",
-                                                  command=self.open_interpolation_window_callback,
+        self.btn_extrapolation_setup = ttk.Button(master=self.frm_processing_btns,
+                                                  text="Extrapolation Setup",
+                                                  command=self.open_extrapolation_window_callback,
                                                   style="dark",
                                                   state=tk.DISABLED)
-        self.btn_interpolation_setup.pack(fill=tk.X, padx=10, pady=10)
+        self.btn_extrapolation_setup.pack(fill=tk.X, padx=10, pady=10)
 
         self.btn_fitting_tool = ttk.Button(master=self.frm_processing_btns,
                                            text="Fit RC Parameters",
@@ -146,6 +148,13 @@ class UmfViewerApp(ttk.Window):
                                                state=tk.DISABLED)
         self.btn_export_t3i_curve.pack(fill=tk.X, padx=10, pady=10)
 
+        self.btn_export_diode_volage = ttk.Button(master=self.frm_export_btns,
+                                                  text="Export Diode Voltage",
+                                                  command=self.export_diode_voltage,
+                                                  style="dark",
+                                                  state=tk.DISABLED)
+        self.btn_export_diode_volage.pack(fill=tk.X, padx=10, pady=10)
+
         self.frm_report_btns = ttk.Labelframe(self.frm_left, text="Report", style="secondary.TLabelframe")
         self.frm_report_btns.pack(fill=tk.X, padx=10, pady=10)
 
@@ -169,8 +178,7 @@ class UmfViewerApp(ttk.Window):
 
         self.lbl_helpbar = ttk.Label(master=self.frm_help_bar, anchor=tk.W, style="inverse-info", wraplength=1080)
         self.lbl_helpbar.pack(fill=tk.X, padx=10, pady=10)
-        self.lbl_helpbar.configure(text="Welcome to the uTTA measurement postprocessing GUI. \n"
-                                        "Click 'Measurement File' and import a measurement")
+        self.lbl_helpbar.configure(text="Welcome to the uTTA measurement postprocessing GUI. \nClick 'Measurement File' and import a measurement")
 
         # +#+#+#+#+#+#+#+#+#+#+#+#+#+#+#+#+#
         # Tab Control
@@ -211,12 +219,22 @@ class UmfViewerApp(ttk.Window):
         self.frm_deconv.pack(fill=tk.BOTH, padx=10, pady=10)
         self.tabs.add(self.frm_deconv, text="Deconvolution   ")
 
-        self.deconv_widget = uttaWidgets.DeconvPlotsWidget(self.frm_deconv, 
+        self.deconv_widget = uttaWidgets.DeconvPlotsWidget(self.frm_deconv,
                                                            self.utta_data,
                                                            1230, 750,
                                                            screen_dpi)
 
-        # 5th Page: Settings
+        # 5th Page: Structure Function
+        self.frm_struc_func = ttk.Frame(master=self)
+        self.frm_struc_func.pack(fill=tk.BOTH, padx=10, pady=10)
+        self.tabs.add(self.frm_struc_func, text="Structure Function")
+
+        self.struc_func_widget = uttaWidgets.StructureFunctionPlotsWidget(self.frm_struc_func,
+                                                                          self.utta_data,
+                                                                          1230, 750,
+                                                                          screen_dpi)
+
+        # 6th Page: Settings
         self.frm_settings = ttk.Frame(master=self)
         self.frm_settings.pack(fill=tk.BOTH, padx=10, pady=10)
         self.tabs.add(self.frm_settings, text="Settings        ")
@@ -229,99 +247,110 @@ class UmfViewerApp(ttk.Window):
         if Debug_AutoLoadEnable:
             self.read_measurement_file_callback()
 
+    def save_settings(self) -> None:
+        """Persists current processing settings to the INI file."""
+        self.utta_data.save_settings(self.config_dir)
+
     def update_widgets(self) -> None:
         """Triggers widget UI refresh if data import was successful."""
-
         self.logger.info("Attempting to update widgets")
-        if self.utta_data.flag_import_successful:
+        if self.utta_data.meta_data.FlagImportSucessful:
             self.logger.info("Updating widgets")
             self.meas_info_widget.update_widget(self.utta_data)
             self.meas_plots_widget.plots.update_plots()
             self.zth_plots_widget.plots.update_plots()
             self.deconv_widget.plots.update_plots()
+            self.struc_func_widget.plots.update_plots()
 
         self.update()
 
-    def update_calculations(self, complete: bool = True) -> None:
-        """Executes thermal cooling, voltage, interpolation, and deconvolution processing.
+    def update_calculations(self, complete: bool = True, include_deconvolution: bool = True, update_main_widgets: bool = True, ) -> None:
+        """Executes thermal cooling, voltage, extrapolation, and optional deconvolution processing.
 
         Args:
-            complete: If True, performs complete recalculation of initial curve parameters.
+            complete (bool): If True, performs complete recalculation of initial curve parameters.
+            include_deconvolution (bool): If True, runs deconvolution and structure function after extrapolation.
+            update_main_widgets (bool): If True, refreshes main window plots/widgets immediately.
+                Set to False during live extrapolation dialog interaction to prevent UI lag.
         """
-
         self.logger.info("Updating Calculations")
-        if complete:
-            self.utta_data.calculate_cooling_curve()
-            self.utta_data.calculate_tsp_start_voltages()
-
-        self.utta_data.interpolate_zth_curve_start()
-        self.utta_data.zth_deconvolution_bayes()
+        self.utta_data.run_pipeline(
+            complete=complete,
+            include_deconvolution=include_deconvolution,
+        )
 
         self.logger.info("Update of calculations completed")
-        self.update_widgets()
-        self.logger.info("Update of widgets completed")
+        if update_main_widgets:
+            self.update_widgets()
+            self.logger.info("Update of widgets completed")
 
     def read_measurement_file_callback(self) -> None:
         """Callback to prompt file selection and process the selected measurement file."""
 
         if not Debug_AutoLoadEnable:
-            measfilename = udProc.select_file("Select the measurement file",
-                                              (("uTTA Measurement Files", "*.umf"), ("Text-Files", "*.txt"), ("All files", "*.*")))
+            measfilename = select_file("Select the measurement file", (("uTTA Measurement Files", "*.umf"), ("Text-Files", "*.txt"), ("All files", "*.*")), )
         else:
             measfilename = Debug_AutoLoadFile
 
-        if len(measfilename) > 0:  # check if string is not empty
-            self.FileNameWExt, self.FileName, self.DirName = udProc.split_file_path(measfilename)
-
+        if len(measfilename) > 0:
+            self.FileNameWExt, self.FileName, self.DirName = split_file_path(measfilename)
             self.FileOpened = self.utta_data.import_data(measfilename)
+            self.fitted_rc_results = None
+            setattr(self.utta_data, "fitted_rc_results", None)
 
             if not self.utta_data.meta_data.FlagTSPCalibrationFile:
-
                 self.update_calculations()
 
                 self.lbl_helpbar.configure(text=f"File: {self.FileNameWExt} was successfully imported.",
                                            style="success.Inverse.TLabel")
                 self.frm_help_bar.configure(style="success.TFrame")
 
-                self.btn_interpolation_setup.configure(state=tk.NORMAL)
+                self.btn_extrapolation_setup.configure(state=tk.NORMAL)
                 self.btn_export_tdim_master.configure(state=tk.NORMAL)
                 self.btn_export_zth_curve.configure(state=tk.NORMAL)
                 self.btn_report_html.configure(state=tk.NORMAL)
                 self.btn_export_t3i_curve.configure(state=tk.NORMAL)
+                self.btn_export_diode_volage.configure(state=tk.NORMAL)
 
                 if Debug_AutoExportHTML:
                     self.report_html()
-
             else:
-                self.lbl_helpbar.configure(text=f"File: {self.FileNameWExt} is a TSP calibration measurement.\n"
-                                                 "Therefore this file can't be processed!",
-                                           style="danger.Inverse.TLabel")
+                self.lbl_helpbar.configure(
+                    text=f"File: {self.FileNameWExt} is a TSP calibration measurement.\nTherefore this file can't be processed!",
+                    style="danger.Inverse.TLabel",
+                )
                 self.frm_help_bar.configure(style="danger.TFrame")
 
-                self.btn_interpolation_setup.configure(state=tk.DISABLED)
+                self.btn_extrapolation_setup.configure(state=tk.DISABLED)
                 self.btn_export_tdim_master.configure(state=tk.DISABLED)
                 self.btn_export_zth_curve.configure(state=tk.DISABLED)
                 self.btn_report_html.configure(state=tk.DISABLED)
                 self.btn_export_t3i_curve.configure(state=tk.DISABLED)
-
+                self.btn_export_diode_volage.configure(state=tk.DISABLED)
         else:
-            self.lbl_helpbar.configure(text=f"File: {self.FileNameWExt} was not imported.",
-                                       style="danger.Inverse.TLabel")
+            self.lbl_helpbar.configure(text=f"File: {self.FileNameWExt} was not imported.", style="danger.Inverse.TLabel", )
             self.frm_help_bar.configure(style="danger.TFrame")
 
-    def open_interpolation_window_callback(self) -> None:
-        """Opens or lifts the TSP interpolation setup child window."""
-
-        self.logger.info("Opening Interpolation Window")
-        if self.interp_window is None:   #  or not self.interp_window.winfo_exists():
-            self.interp_window = uttaInterpolWidget.TSPInterpolationApp(self, self.logger)
+    def open_extrapolation_window_callback(self) -> None:
+        """Opens or lifts the TSP extrapolation setup child window."""
+        self.logger.info("Opening Extrapolation Window")
+        if self.extrap_window is None:
+            self.extrap_window = extrapol_widget.TSPExtrapolationApp(self, self.logger)
         else:
-            self.interp_window.lift()
+            self.extrap_window.lift()
 
-    def recalculate_interpolation(self) -> None:
-        """Triggers partial recalculation of interpolation parameters."""
-        self.logger.info("Recalculate called")
-        self.update_calculations(False)
+    def recalculate_extrapolation(self, update_main_widgets: bool = False) -> None:
+        """Triggers partial recalculation up to the end of extrapolation only.
+
+        Args:
+            update_main_widgets (bool): If True, also redraws main window widgets immediately.
+        """
+        self.logger.info("Recalculate extrapolation called")
+        self.update_calculations(
+            complete=False,
+            include_deconvolution=False,
+            update_main_widgets=update_main_widgets,
+        )
 
     def report_html(self) -> None:
         """Prompts target directory and generates the HTML measurement report."""
@@ -331,7 +360,8 @@ class UmfViewerApp(ttk.Window):
 
         if report_folder:
             outfilename = f"{report_folder}/{datetime.now().strftime('%Y%m%d_%H%M%S')}_{self.FileName}_Measurement_Report.html"
-            self.utta_data.report_html(outfilename, self)
+            create_measurement_report(self.utta_data,
+                                      outfilename, self, fitted_rc_results=self.fitted_rc_results, )
 
             if Debug_AutoExportHTML:
                 self.on_closing()
@@ -356,7 +386,6 @@ class UmfViewerApp(ttk.Window):
             outfilename = f"{output_folder}/{self.FileName}_zth.txt"
             self.utta_data.export_zth_curve(outfilename)
 
-
     def export_to_t3i_file(self) -> None:
         """Exports measurement results to t3i file format."""
         output_folder = fd.askdirectory(parent=self,
@@ -367,11 +396,25 @@ class UmfViewerApp(ttk.Window):
             outfilename = f"{output_folder}/{self.FileName}.t3i"
             self.utta_data.export_t3i_file(outfilename)
 
-    def interpolation_window_closed(self) -> None:
-        """Resets the interpolation window reference upon closing."""
-        self.interp_window = None
-        self.logger.info("Updating Widgets after closing interpolation window")
+    def export_diode_voltage(self) -> None:
+        """Exports measurement results to a CSV file containing raw diode voltages of the heated channel."""
+        output_folder = fd.askdirectory(parent=self,
+                                        title="Select the directory where the file shall be stored.",
+                                        mustexist=True)
 
+        if output_folder:
+            outfilename = f"{output_folder}/{self.FileName}.csv"
+            self.utta_data.export_diode_voltages(outfilename)
+
+    def extrapolation_window_closed(self) -> None:
+        """Resets the extrapolation window reference, runs deconvolution, and updates main UI."""
+        self.extrap_window = None
+        self.logger.info("Running post-extrapolation pipeline after closing extrapolation window")
+        self.update_calculations(
+            complete=False,
+            include_deconvolution=True,
+            update_main_widgets=True,
+        )
 
     def open_fitting_gui(self) -> None:
         """Opens thermal fitting tool dialog window."""
@@ -381,8 +424,8 @@ class UmfViewerApp(ttk.Window):
 
         app = ThermalFittingWindow(
             parent=top,
-            time_data=np.asarray(self.utta_data.time_cooling, dtype=np.float64),
-            zth_data=np.asarray(self.utta_data.zth[0], dtype=np.float64),
+            time_data=np.asarray(self.utta_data.measurement.time_cooling, dtype=np.float64),
+            zth_data=np.asarray(self.utta_data.zth_result.zth[0], dtype=np.float64),
             on_fit_complete=self.handle_fit_results,
             auto_fit=False,
         )
@@ -404,13 +447,14 @@ class UmfViewerApp(ttk.Window):
                                  "r": [r for r in self.fitted_cauer_network.r],
                                  "c": [c for c in self.fitted_cauer_network.c],}}
         """
-        print(f"Received: Order {results['foster']['order']}")
+        self.fitted_rc_results = results
+        setattr(self.utta_data, "fitted_rc_results", results)
         print_emitted_results(results=results)
 
     def on_closing(self) -> None:
         """Saves settings and destroys window upon application exit."""
         # if messagebox.askokcancel("Quit", "Do you want to quit?"):
-        self.utta_data.save_settings(__file__)
+        self.utta_data.save_settings(self.config_dir)
         self.destroy()
 
 

@@ -40,8 +40,8 @@ from datetime import datetime
 import re
 import os
 from typing import List, Dict, Any
-import library.uTTA_data_import as udi
-import library.uTTA_SCPI_Driver_Constants as scpi_consts
+from in_out.cal_files import read_calfile2dict
+import driver.scpi_constants as scpi_consts
 
 
 def list_serial_ports(pid: str | None = None, vid: str | None = None, name: str | None = None) -> list[dict[str, Any]]:
@@ -464,7 +464,7 @@ class uTTA_Serial_Communication:
         success = False
 
         if file_name.endswith(".ucf"):
-            dev_cal_data, dev_meta_data, _, _ = udi.read_calfile2dict(file_name) 
+            dev_cal_data, dev_meta_data, _ = read_calfile2dict(file_name) 
             
             dev_serial = dev_meta_data["DEVICE_INFO"]["SN"].replace('"', '')
             print(f"Calibration file for {dev_serial}")
@@ -472,9 +472,9 @@ class uTTA_Serial_Communication:
                 success_all = True
                 scaling_factor = 1.0
                 for key, cal_set in dev_cal_data.items():
-                    print(f"SYST:CAL {key},{cal_set['Offset']*scaling_factor},{cal_set['LinGain']*scaling_factor},{cal_set['QuadGain']*scaling_factor}")
+                    print(f"SYST:CAL {key},{cal_set.offset * scaling_factor},{cal_set.lin_gain * scaling_factor},{cal_set.quad_gain * scaling_factor}")
                     success, msg = self._send_command(
-                        f"SYST:CAL {key},{cal_set['Offset']*scaling_factor},{cal_set['LinGain']*scaling_factor},{cal_set['QuadGain']*scaling_factor}", 
+                        f"SYST:CAL {key},{cal_set.offset * scaling_factor},{cal_set.lin_gain * scaling_factor},{cal_set.quad_gain * scaling_factor}", 
                         resp_qualifier="#CAL ")
                     success_all = success_all and success
                 if success_all:
