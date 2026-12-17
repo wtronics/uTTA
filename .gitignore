@@ -26,3 +26,4 @@
 050_Phyton_Scripts/uTTA/install_log.txt
 /050_Phyton_Scripts/uTTA/tests
 *__pycache__/
+*.vscode/
