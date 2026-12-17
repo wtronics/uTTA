@@ -37,8 +37,8 @@ import tkinter as tk
 import thermal_network as tn
 import ttkbootstrap as ttk
 import matplotlib.pyplot as plt
-import library.rc_circuit_representation as rc_schem
-import library.export_spice as exp_spice
+from plotting.rc_circuit_representation import draw_cauer_rc_network, draw_foster_rc_network
+import in_out.export_spice as exp_spice
 
 from tkinter import filedialog, messagebox
 from typing import Callable, Any
@@ -664,7 +664,12 @@ class ThermalFittingWindow(ttk.Frame):
 
         self.fitted_foster_network = self.fitting_results.best_model.network
 
-        self.fitted_cauer_network = tn.conversions.foster_to_cauer(self.fitted_foster_network)
+        try:
+            self.fitted_cauer_network = tn.conversions.foster_to_cauer(self.fitted_foster_network)
+        except ValueError as exc:
+            self.fitted_cauer_network = None
+            logging.getLogger("thermal_network").warning(f"Cauer conversion skipped (invalid/non-positive RC values):{self.fitted_foster_network} {exc}")
+            messagebox.showwarning("Cauer Conversion Warning",f"Could not convert Foster network to Cauer network:\n{exc}",)
 
         self._fill_results_to_treeview()
    
@@ -677,7 +682,7 @@ class ThermalFittingWindow(ttk.Frame):
         # Delete existing entries
         for item in self.tree.get_children():
             self.tree.delete(item)
-        if self.fitted_foster_network is None or self.fitted_cauer_network is None:
+        if self.fitted_foster_network is None:
             raise ValueError("Fitting results seem to be empty.")
         
         if self.displayed_network.lower() == "foster":
@@ -687,10 +692,13 @@ class ThermalFittingWindow(ttk.Frame):
             self.btn_convert_network.configure(state=tk.NORMAL)
 
         elif self.displayed_network.lower() == "cauer":
-            self.display_params = list(zip(self.fitted_cauer_network.r, self.fitted_cauer_network.c))
-
-            self.btn_convert_network.configure(text="Show Foster Network")
-            self.btn_convert_network.configure(state=tk.NORMAL)
+            if self.fitted_cauer_network is None:
+                self.displayed_network = "foster"
+                self.display_params = list(zip(self.fitted_foster_network.r, self.fitted_foster_network.c))
+                self.btn_convert_network.configure(text="Show Cauer Network", state=tk.DISABLED)
+            else:
+                self.display_params = list(zip(self.fitted_cauer_network.r, self.fitted_cauer_network.c))
+                self.btn_convert_network.configure(text="Show Foster Network", state=tk.NORMAL)
         else:
             raise ValueError(f"WRONG Parameter: {self.displayed_network} is not defined")
 
@@ -708,7 +716,11 @@ class ThermalFittingWindow(ttk.Frame):
 
 
     def _switch_displayed_network(self) -> None:
+        """Toggles between Foster and Cauer network views if a Cauer model exists."""
         if self.displayed_network.lower() == "foster":
+            if self.fitted_cauer_network is None:
+                messagebox.showwarning("Cauer Unavailable", "No valid Cauer network available for this fit.")
+                return
             self.displayed_network = "cauer"
         else:
             self.displayed_network = "foster"
@@ -746,9 +758,9 @@ class ThermalFittingWindow(ttk.Frame):
 
         # Schemdraw creates an matplotlib figure
         if net_type == "foster":
-            fig = rc_schem.draw_foster_rc_network(num_elements, RValues=r_vals, CValues=c_vals )
+            fig = draw_foster_rc_network(num_elements, RValues=r_vals, CValues=c_vals )
         else:
-            fig = rc_schem.draw_cauer_rc_network(num_elements, RValues=r_vals, CValues=c_vals)
+            fig = draw_cauer_rc_network(num_elements, RValues=r_vals, CValues=c_vals)
 
         # Create canvas and rendering
         self.circuit_canvas = FigureCanvasTkAgg(fig, master=self.schematic_container)
@@ -762,7 +774,7 @@ class ThermalFittingWindow(ttk.Frame):
 
     def export_ltspice(self) -> None:
         """Exports extracted network parameters into an LTspice subcircuit (.sub) file."""
-        if self.fitted_foster_network is None or self.fitted_cauer_network is None:
+        if self.fitted_foster_network is None:
             return
 
         filepath = filedialog.asksaveasfilename(defaultextension=".sub",
@@ -772,13 +784,13 @@ class ThermalFittingWindow(ttk.Frame):
 
         net_type = self.displayed_network
 
-        if net_type == "foster":
-            network = exp_spice.create_ltspice_foster(self.fitted_foster_network)
-        else:
+        if net_type == "cauer" and self.fitted_cauer_network is not None:
             network = exp_spice.create_ltspice_cauer(self.fitted_cauer_network)
+        else:
+            network = exp_spice.create_ltspice_foster(self.fitted_foster_network)
 
 
-        with open(filepath, tk.W) as f:
+        with open(filepath, "w", encoding="utf-8") as f:
             f.write("\n".join(network))
 
         messagebox.showinfo("Export sucess", f"Subcircuit saved at:\n{filepath}")
@@ -790,15 +802,27 @@ class ThermalFittingWindow(ttk.Frame):
         Returns:
             dict[str, Any] | None: Dictionary of parameters or None if no params exist.
         """
-        if self.fitted_foster_network is None or self.fitted_cauer_network is None:
+        if self.fitted_foster_network is None:
             return None
 
-        return {"foster": {"order":self.fitted_foster_network.order, 
-                            "r": [r for r in self.fitted_foster_network.r],
-                            "c": [c for c in self.fitted_foster_network.c],},
-                "cauer": {"order":self.fitted_cauer_network.order, 
-                            "r": [r for r in self.fitted_cauer_network.r],
-                            "c": [c for c in self.fitted_cauer_network.c],}}
+        cauer_dict = (
+            {
+                "order": self.fitted_cauer_network.order,
+                "r": [r for r in self.fitted_cauer_network.r],
+                "c": [c for c in self.fitted_cauer_network.c],
+            }
+            if self.fitted_cauer_network is not None
+            else None
+        )
+
+        return {
+            "foster": {
+                "order": self.fitted_foster_network.order,
+                "r": [r for r in self.fitted_foster_network.r],
+                "c": [c for c in self.fitted_foster_network.c],
+            },
+            "cauer": cauer_dict,
+        }
 
 
     def _emit_results(self) -> None:
