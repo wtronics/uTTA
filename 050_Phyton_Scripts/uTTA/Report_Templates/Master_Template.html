@@ -4,7 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<script src="https://cdn.plot.ly/plotly-3.1.1.min.js" charset="utf-8"></script>
-	<script type="text/javascript" async src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.1/MathJax.js?config=TeX-MML-AM_SVG"></script>
 	<script>
 	    // Find out which decimal separator the system uses
         function getDecimalSeparator() {
@@ -28,7 +27,6 @@
 		// RegEx to detect numbers including numbers in exponential notation
         const NUMERIC_REGEX = /^-?\d+([.,]\d+)?([Ee][+-]?\d+)?$/;
 		
-		
         /**
           Converts the content of an HTML-table into a csv-formatted string and copies it to clipboard
           @param {string} tableId->ID of the table
@@ -40,7 +38,6 @@
                 return;
             }
 			
-			
             let csv = '';
             const rows = table.querySelectorAll('tr');
 
@@ -49,8 +46,6 @@
                 const rowData = Array.from(cells).map(cell => {
                     // get the content of the field and remove spaces
                     let text = cell.innerText.trim();
-					
-					
                     // Test if the field value is a number
                     // just a simple test to check if it is a number with decimal separator
                     const isNumeric = NUMERIC_REGEX.test(text);
@@ -81,7 +76,7 @@
                     }
                     return text;
                 });
-                csv += rowData.join(delimiter) + '\n'; // join the field in this row by using the delimiter
+                csv += rowData.join(delimiter) + '\n';
             });
 
             // Copy to clipboard
@@ -97,7 +92,7 @@
     </script>
     <title>µTTA Measurement Report - {{ report_id }}</title>
     <style>
-        /* Allgemeine Stile und Layout-Optimierung für große Bildschirme (bis 1600px) */
+        /* General styles and layout-optimization for large screens */
         body {
             font-family: Arial, sans-serif;
             margin: 0;
@@ -106,7 +101,7 @@
         }
 
         .container {
-            /* Zentriert den Inhalt und setzt die maximale Breite auf 1600px */
+            /* Centering of the content up to a max witdh of 1200px*/
             max-width: 1200px;
             margin: 0 auto;
             padding: 20px;
@@ -114,7 +109,7 @@
             box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
         }
 
-        /* Kopfzeile */
+        /* Header */
         .header {
             display: flex;
 			background-color: #ffffff;
@@ -128,7 +123,7 @@
         .logo-placeholder {
             width: 180px;
             height: 80px;
-            line-height: 80px; /* Vertikale Zentrierung des Platzhaltertextes */
+            line-height: 80px; /* vertical centering of the placeholder */
             text-align: center;
             background-color: #ffffff;
             color: #002857;
@@ -140,10 +135,10 @@
             text-align: center;
             font-size: 2em;
             color: #002857;
-            flex-grow: 1; /* Nimmt den verbleibenden Platz ein */
+            flex-grow: 1; /*  takes the remaining space */
         }
         
-        /* Kapitel (Collapsible Elemente) */
+        /* Chapter (Collapsible elements) */
         details {
             margin-bottom: 15px;
             padding: 10px;
@@ -157,7 +152,7 @@
             font-weight: bold;
             cursor: pointer;
             padding: 5px 0;
-            outline: none; /* Entfernt den Fokusrahmen in einigen Browsern */
+            outline: none; /* removes the border in some browsers */
         }
 
         details[open] summary {
@@ -165,16 +160,16 @@
             margin-bottom: 10px;
         }
 
-        /* Bilder über die gesamte Breite des Containers */
+        /* Scale image across the whole width of the container */
         .full-width-image {
             width: 100%;
             height: auto;
-            display: block; /* Entfernt möglichen zusätzlichen Platz unter dem Bild */
+            display: block;
             margin: 15px 0;
             border: 1px solid #ddd;
-            box-sizing: border-box; /* Stellt sicher, dass border innerhalb der 100% Breite liegt */
+            box-sizing: border-box;
         }
-        /* Sorgt dafür, dass jedes Bild innerhalb von #test-setup-container die volle Breite nutzt */
+
         .image-scaler img {
             width: 100%;
             height: auto;
@@ -184,42 +179,40 @@
             box-sizing: border-box;
         }
 
-        /* Flexbox weicht einem extrem mächtigen CSS-Grid */
         .image-scaler {
             display: grid;
-            gap: 20px; /* Abstand zwischen den Spalten/Zeilen im Grid */
+            gap: 20px;
             margin: 15px 0;
             width: 100%;
         }
 
-        /* Die 3 wählbaren Layout-Klassen */
+        /* 3 selectable layout classes */
         .image-scaler.grid-1 { 
             grid-template-columns: 1fr; 
-            gap: 40px; /* Größerer Abstand zwischen den Zeilen im 1-spaltigen Layout */
+            gap: 40px;
         }
         .image-scaler.grid-2 { grid-template-columns: repeat(2, 1fr); }
         .image-scaler.grid-3 { grid-template-columns: repeat(3, 1fr); }
 
-        /* Styling für die Bild-Karten im Report */
+        /* Styling of the image cards within the report*/
         .report-figure {
             margin: 0;
             padding: 12px;
             border: 1px solid #e0e0e0;
-            background-color: #fcfcfc; /* Ganz leichter Hintergrund zur optischen Gruppierung */
+            background-color: #fcfcfc;
             border-radius: 6px;
             display: flex;
             flex-direction: column;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.02); /* Minimaler Schatten für bessere Abgrenzung */
+            box-shadow: 0 2px 4px rgba(0,0,0,0.02);
         }
 
         .report-figure img {
             width: 100%;
             height: auto;
             display: block;
-            border-radius: 4px; /* Rundet auch die Ecken des Bildes leicht ab */
+            border-radius: 4px;
         }
 
-        /* Styling für die Bildunterschrift im Report */
         .report-figure figcaption {
             margin-top: 10px;
             font-size: 0.9em;
@@ -235,9 +228,8 @@
             color: #444;
         }
 
-        /* Tabelle-Stile */
+        /* Table style */
         .data-table {
-            /*width: 70%;*/
             border-collapse: collapse;
             margin: 20px 0;
             font-size: 0.9em;
@@ -293,14 +285,13 @@
 		.table-wrapper {
             display: flex;
             align-items: flex-start; /* Elemente oben ausrichten */
-            gap: 20px; /* Abstand zwischen Tabelle und Button */
+            gap: 20px; /* distance between table and button */
         }
         .table-container {
             margin-bottom: 40px;
             border: 1px solid #ccc;
             padding: 15px;
             border-radius: 5px;
-            /* Flex-Eigenschaft, damit die Tabelle den verfügbaren Platz einnimmt */
             flex-grow: 1; 
             min-width: 0; /* to avoid overflow */
         }
@@ -313,22 +304,194 @@
     <div class="header">
         <div class="logo-placeholder">{{TitleImageLeft}}</div>
         <h1 class="header-title">µTTA Measurement Report</h1>
-        <div class="logo-placeholder">{{TitleImageRight}}</img></div>
+        <div class="logo-placeholder">{{TitleImageRight}}</div>
     </div>
     
     <div class="report-content">
 		{% set chapter_no = 1 %}
         <details open>
-            <summary>{{chapter_no}}. Z<sub>th</sub>-Curve {{Channels['TSP0']['Name']}}</summary>
-            {{PlotFullMeasurement | safe}}		<!-- Here is the Zth Plot -->
+            <summary>{{chapter_no}}. Z<sub>th</sub>-Curve {{(Channels['TSP0'].channel_name if Channels['TSP0'].channel_name is defined else Channels['TSP0']['Name'])}} (Total Cauer R<sub>th</sub> = {{'%.4f' | format(TotalCauerRth|float)}} K/W)</summary>
+            {{PlotFullMeasurement | safe}}
         </details>
 		
-		{% if Channels['TSP1']['Name']!="OFF" or Channels['TSP2']['Name']!="OFF"%}
+		{% if (Channels['TSP1'].channel_name if Channels['TSP1'].channel_name is defined else Channels['TSP1']['Name'])!="OFF" or (Channels['TSP2'].channel_name if Channels['TSP2'].channel_name is defined else Channels['TSP2']['Name'])!="OFF"%}
         <details open>
 			{% set chapter_no = chapter_no + 1 %}
-            <summary>{{chapter_no}}. Z<sub>th</sub> Coupling of {{Channels['TSP0']['Name']}} to {{Channels['TSP1']['Name']}}{% if Channels['TSP2']['Name']!="OFF" %} and {{Channels['TSP2']['Name']}}{% endif %}</summary>
+            <summary>{{chapter_no}}. Z<sub>th</sub> Coupling of {{(Channels['TSP0'].channel_name if Channels['TSP0'].channel_name is defined else Channels['TSP0']['Name'])}} to {{(Channels['TSP1'].channel_name if Channels['TSP1'].channel_name is defined else Channels['TSP1']['Name'])}}{% if (Channels['TSP2'].channel_name if Channels['TSP2'].channel_name is defined else Channels['TSP2']['Name'])!="OFF" %} and {{(Channels['TSP2'].channel_name if Channels['TSP2'].channel_name is defined else Channels['TSP2']['Name'])}}{% endif %}</summary>
 
             {{PlotZthCouplingCurves | safe}}
+        </details>
+		{% endif %}
+
+        {% if RC_Fit_Info is defined and RC_Fit_Info['Available'] %}
+        <details open>
+			{% set chapter_no = chapter_no + 1 %}
+            <summary>{{chapter_no}}. Fitted RC Thermal Network Models (Order {{RC_Fit_Info['Foster']['Order']}})</summary>
+
+            <details open>
+                <summary>{{chapter_no}}.1. Z<sub>th</sub> Fit Overlay</summary>
+                {{RC_Fit_Info['OverlayPlotHTML'] | safe}}
+            </details>
+
+            <details open>
+                <summary>{{chapter_no}}.2. Z<sub>th</sub> Fit Residual Error (&Delta;Z<sub>th</sub>)</summary>
+                {{RC_Fit_Info['ErrorPlotHTML'] | safe}}
+                <p><strong>Foster RMSE:</strong> {{'%.4E K/W' | format(RC_Fit_Info['FosterRMSE']|float)}}</p>
+            </details>
+
+            <details open>
+                <summary>{{chapter_no}}.3. Foster RC Network Model</summary>
+                {{RC_Fit_Info['Foster']['SchematicHTML'] | safe}}
+                <div class="table-wrapper">
+                    <div class="table-container">
+                        <h3>Foster Network Parameters</h3>
+                        <table class="zth-table" id="foster_rc_table" style="width: 70%;">
+                            <thead>
+                                <tr>
+                                    <th>RC-Element</th>
+                                    <th>R [K/W]</th>
+                                    <th>C [Ws/K]</th>
+                                    <th>Time Constant &tau; [s]</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for row in RC_Fit_Info['Foster']['Rows'] %}
+                                <tr>
+                                    <td>{{row['element']}}</td>
+                                    <td>{{'%.4E' | format(row['r_raw']|float)}}</td>
+                                    <td>{{'%.4E' | format(row['c_raw']|float)}}</td>
+                                    <td>{{'%.4E' | format(row['tau_raw']|float)}}</td>
+                                </tr>
+                                {% endfor %}
+                                <tr>
+                                    <td><strong>Total</strong></td>
+                                    <td><strong>{{'%.4f K/W' | format(RC_Fit_Info['Foster']['TotalRth']|float)}}</strong></td>
+                                    <td><strong>{{'%.4E Ws/K' | format(RC_Fit_Info['Foster']['TotalCth']|float)}}</strong></td>
+                                    <td>-</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    {% if not PDF_Printable_Report %}
+                    <button class="copy-button" onclick="copyTableToClipboard('foster_rc_table')">Copy as CSV</button>
+                    {% endif %}
+                </div>
+            </details>
+
+            {% if RC_Fit_Info['Cauer']['Available'] %}
+            <details open>
+                <summary>{{chapter_no}}.4. Cauer RC Network Model</summary>
+                {{RC_Fit_Info['Cauer']['SchematicHTML'] | safe}}
+                <div class="table-wrapper">
+                    <div class="table-container">
+                        <h3>Cauer Network Parameters</h3>
+                        <table class="zth-table" id="cauer_rc_table" style="width: 70%;">
+                            <thead>
+                                <tr>
+                                    <th>RC-Element</th>
+                                    <th>R [K/W]</th>
+                                    <th>C [Ws/K]</th>
+                                    <th>Time Constant &tau; [s]</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for row in RC_Fit_Info['Cauer']['Rows'] %}
+                                <tr>
+                                    <td>{{row['element']}}</td>
+                                    <td>{{'%.4E' | format(row['r_raw']|float)}}</td>
+                                    <td>{{'%.4E' | format(row['c_raw']|float)}}</td>
+                                    <td>{{'%.4E' | format(row['tau_raw']|float)}}</td>
+                                </tr>
+                                {% endfor %}
+                                <tr>
+                                    <td><strong>Total</strong></td>
+                                    <td><strong>{{'%.4f K/W' | format(RC_Fit_Info['Cauer']['TotalRth']|float)}}</strong></td>
+                                    <td><strong>{{'%.4E Ws/K' | format(RC_Fit_Info['Cauer']['TotalCth']|float)}}</strong></td>
+                                    <td>-</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    {% if not PDF_Printable_Report %}
+                    <button class="copy-button" onclick="copyTableToClipboard('cauer_rc_table')">Copy as CSV</button>
+                    {% endif %}
+                </div>
+            </details>
+            {% endif %}
+        </details>
+		{% endif %}
+
+        {% if Deconv_Info is defined and Deconv_Info['Available'] %}
+        <details open>
+			{% set chapter_no = chapter_no + 1 %}
+            <summary>{{chapter_no}}. Time-Constant Deconvolution ({{Deconv_Info['Method']}})</summary>
+            <details open>
+                <summary>{{chapter_no}}.1. Reconstructed vs. Input Z<sub>th</sub></summary>
+                {{PlotDeconvZth | safe}}
+            </details>
+            <details open>
+                <summary>{{chapter_no}}.2. Deconvolved Time-Constant Spectrum</summary>
+                {{PlotDeconvSpectrum | safe}}
+            </details>
+            <details open>
+                <summary>{{chapter_no}}.3. Residual Deconvolution Error</summary>
+                {{PlotDeconvError | safe}}
+            </details>
+            <div class="table-wrapper">
+                <div class="table-container">
+                    <h3>Deconvolution Summary</h3>
+                    <table class="zth-table" id="deconv_summary_table">
+                        <thead>
+                            <tr><th>Parameter</th><th>Value</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr><td><strong>Algorithm:</strong></td><td>{{Deconv_Info['Method']}}</td></tr>
+                            <tr><td><strong>Log Time Grid Points:</strong></td><td>{{Deconv_Info['LogTimePoints']}}</td></tr>
+                            <tr><td><strong>Total Cauer R<sub>th</sub>:</strong></td><td>{{'%.4f K/W' | format(TotalCauerRth|float)}}</td></tr>
+                            <tr><td><strong>Spectrum Sum:</strong></td><td>{{'%.4f K/W' | format(Deconv_Info['SpectrumSum']|float)}}</td></tr>
+                            <tr><td><strong>Reconstruction RMSE:</strong></td><td>{{'%.4E K/W' | format(Deconv_Info['RMSE']|float)}}</td></tr>
+                            <tr><td><strong>Max. Absolute Error:</strong></td><td>{{'%.4E K/W' | format(Deconv_Info['MaxAbsError']|float)}}</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                {% if not PDF_Printable_Report %}
+                <button class="copy-button" onclick="copyTableToClipboard('deconv_summary_table')">Copy as CSV</button>
+                {% endif %}
+            </div>
+        </details>
+        {% endif %}
+
+        {% if StrucFunc_Info is defined and StrucFunc_Info['Available'] %}
+        <details open>
+			{% set chapter_no = chapter_no + 1 %}
+            <summary>{{chapter_no}}. Thermal Structure Function ({{StrucFunc_Info['StrucMethod']}})</summary>
+            <details open>
+                <summary>{{chapter_no}}.1. Cumulative Structure Function C<sub>th</sub>(R<sub>th</sub>)</summary>
+                {{PlotCumulativeStrucFunc | safe}}
+            </details>
+            <details open>
+                <summary>{{chapter_no}}.2. Differential Structure Function dC<sub>th</sub>/dR<sub>th</sub></summary>
+                {{PlotDifferentialStrucFunc | safe}}
+            </details>
+            <div class="table-wrapper">
+                <div class="table-container">
+                    <h3>Structure Function Summary</h3>
+                    <table class="zth-table" id="struc_func_summary_table">
+                        <thead>
+                            <tr><th>Parameter</th><th>Value</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr><td><strong>Cauer Transformation Method:</strong></td><td>{{StrucFunc_Info['StrucMethod']}}</td></tr>
+                            <tr><td><strong>Network Stages:</strong></td><td>{{StrucFunc_Info['CauerStages']}}</td></tr>
+                            <tr><td><strong>Total Cauer R<sub>th</sub>:</strong></td><td>{{'%.4f K/W' | format(StrucFunc_Info['TotalCauerRth']|float)}}</td></tr>
+                            <tr><td><strong>Total Cauer C<sub>th</sub>:</strong></td><td>{{'%.4E J/K' | format(StrucFunc_Info['TotalCauerCth']|float)}}</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                {% if not PDF_Printable_Report %}
+                <button class="copy-button" onclick="copyTableToClipboard('struc_func_summary_table')">Copy as CSV</button>
+                {% endif %}
+            </div>
         </details>
 		{% endif %}
 
@@ -337,12 +500,12 @@
             <summary>{{chapter_no}}. Details of the Z<sub>th</sub> Calculation</summary>	
 			<details open>
 				<summary>{{chapter_no}}.1. Diode voltage of the cooling phase</summary>
-				{{PlotCoolingMeasDiode}}
+				{{PlotCoolingMeasDiode | safe}}
 			</details>
 			
 			<details open>
 				<summary>{{chapter_no}}.2. Cooling phase start interpolation</summary>
-				{{PlotStartInterpolation}}			
+				{{PlotStartInterpolation | safe}}			
 				<div class="table-wrapper">
 					<div class="table-container">
 						<h3>Interpolation Results</h3>
@@ -375,9 +538,9 @@
 						<thead>
 							<tr>
 								<th style="width:100px">Time / [s]</th>
-								<th style="width:100px">{{Channels['TSP0']['Name']}} (CH0)</th>
-								{% if Channels['TSP1']['Name']!="OFF"%}<th style="width:100px">{{Channels['TSP1']['Name']}} (CH1)</th>{% endif %}
-								{% if Channels['TSP2']['Name']!="OFF"%}<th style="width:100px">{{Channels['TSP2']['Name']}} (CH2)</th>{% endif %}
+								<th style="width:100px">{{(Channels['TSP0'].channel_name if Channels['TSP0'].channel_name is defined else Channels['TSP0']['Name'])}} (CH0)</th>
+								{% if (Channels['TSP1'].channel_name if Channels['TSP1'].channel_name is defined else Channels['TSP1']['Name'])!="OFF"%}<th style="width:100px">{{(Channels['TSP1'].channel_name if Channels['TSP1'].channel_name is defined else Channels['TSP1']['Name'])}} (CH1)</th>{% endif %}
+								{% if (Channels['TSP2'].channel_name if Channels['TSP2'].channel_name is defined else Channels['TSP2']['Name'])!="OFF"%}<th style="width:100px">{{(Channels['TSP2'].channel_name if Channels['TSP2'].channel_name is defined else Channels['TSP2']['Name'])}} (CH2)</th>{% endif %}
 							</tr>
 						</thead>
 						<tbody>
@@ -385,8 +548,8 @@
 							<tr>
 								<td>{{'%.3E' | format(row[0]|float)}}</td>
 								<td>{{'%.3E' | format(row[1]|float)}}</td>
-								{% if Channels['TSP1']['Name']!="OFF"%}<td>{{'%.3e' | format(row[2]|float)}}</td>{% endif %}
-								{% if Channels['TSP2']['Name']!="OFF"%}<td>{{'%.3e' | format(row[3]|float)}}</td>{% endif %}
+								{% if (Channels['TSP1'].channel_name if Channels['TSP1'].channel_name is defined else Channels['TSP1']['Name'])!="OFF"%}<td>{{'%.3e' | format(row[2]|float)}}</td>{% endif %}
+								{% if (Channels['TSP2'].channel_name if Channels['TSP2'].channel_name is defined else Channels['TSP2']['Name'])!="OFF"%}<td>{{'%.3e' | format(row[3]|float)}}</td>{% endif %}
 							</tr>
 							{% endfor %}					
 						</tbody>
@@ -410,13 +573,19 @@
 						</thead>
 						<tbody>
 							{% for row in Channels %}
-							{% if Channels[row]['Name']!="OFF"%}
+							{% set ch = Channels[row] %}
+							{% set ch_name = ch.channel_name if ch.channel_name is defined else ch['Name'] %}
+							{% if ch_name != "OFF" %}
+							{% set ch_offset = ch.coeffs[0] if ch.coeffs is defined else ch['Offset'] %}
+							{% set ch_lin = ch.coeffs[1] if ch.coeffs is defined else ch['LinGain'] %}
+							{% set ch_quad = ch.coeffs[2] if ch.coeffs is defined else ch['QuadGain'] %}
+							{% set ch_status = ch.calibration_status.value if (ch.calibration_status is defined and ch.calibration_status.value is defined) else (ch.calibration_status if ch.calibration_status is defined else ch['CalStatus']) %}
 							<tr>
-								<td>{{ Channels[row]['Name'] }}</td>
-								<td>{{ Channels[row]['Offset']*1000 }} mV</td>
-								<td>{{ Channels[row]['LinGain']*1000}} mV/K</td>
-								<td>{{ Channels[row]['QuadGain']*1000 }} mV²/K</td>
-								<td>{% if Channels[row]['CalStatus']==0%}Uncalibrated{% elif Channels[row]['CalStatus']==1%}Calibrated{% else %}Dummy Channel{% endif %}</td>
+								<td>{{ ch_name }}</td>
+								<td>{{ ch_offset * 1000 }} mV</td>
+								<td>{{ ch_lin * 1000 }} mV/K</td>
+								<td>{{ ch_quad * 1000 }} mV²/K</td>
+								<td>{% if ch_status == 0 or ch_status == 'UNCALIBRATED' %}Uncalibrated{% elif ch_status == 1 or ch_status == 'CALIBRATED' %}Calibrated{% else %}Dummy Channel{% endif %}</td>
 							</tr>
 							{% endif %}
 							{% endfor %}
@@ -445,6 +614,7 @@
 							<tr><td>Heating Current</td><td>{{'%.3f' | format(I_Heat|float)}} A</td></tr>
 							<tr><td>Sense Current</td><td>{{'%.3f' | format(I_Sense*1000|float) }} mA</td></tr>
 							<tr><td>Heating Power</td><td>{{'%.3f' | format(P_Heat|float)}} W</td></tr>
+							<tr><td>Total Cauer R<sub>th</sub></td><td>{{'%.4f' | format(TotalCauerRth|float)}} K/W</td></tr>
 						</tbody>
 					</table>
 				</div>
