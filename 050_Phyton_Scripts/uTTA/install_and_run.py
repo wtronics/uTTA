@@ -8,7 +8,7 @@ from pathlib import Path
 # Path definitions
 BASE_DIR = Path(__file__).parent.resolve()
 VENV_DIR = BASE_DIR / ".venv"
-LOG_FILE = BASE_DIR / "install_log.txt"
+LOG_FILE = BASE_DIR / "log" / "install_log.txt"
 REQS_FILE = BASE_DIR / "pyproject.toml"
 
 # Python-Executable im venv ermitteln (Betriebssystem-Unterscheidung)
