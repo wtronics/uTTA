@@ -40,7 +40,7 @@ from ttkbootstrap.dialogs import MessageDialog
 from ttkbootstrap.widgets.scrolled import ScrolledFrame
 
 
-class ImageLayoutDialog(tb.Toplevel):
+class AnnotationLayoutDialog(tb.Toplevel):
     def __init__(self, parent: tb.Window, image_paths: List[Union[str, Path]]) -> None:
         """Initializes the ImageLayoutDialog window and loads image previews.
 
@@ -229,7 +229,7 @@ def select_and_process_images(root_window: tb.Window) -> Optional[Dict[str, str]
         return None
 
     # Open the ttkbootstrap Dialog
-    dialog = ImageLayoutDialog(root_window, list(file_paths))
+    dialog = AnnotationLayoutDialog(root_window, list(file_paths))
     root_window.wait_window(dialog)  # Wait until dialog is closed
 
     if dialog.confirmed:
@@ -240,18 +240,18 @@ def select_and_process_images(root_window: tb.Window) -> Optional[Dict[str, str]
     return None
 
 
-if __name__ == "__main__":
-    # Test App to verify UI
-    app = tb.Window(title="µTTA Main Application Simulation", themename="flatly", size=(400, 200))
+# if __name__ == "__main__":
+#     # Test App to verify UI
+#     app = tb.Window(title="µTTA Main Application Simulation", themename="flatly", size=(400, 200))
 
-    def on_click_upload() -> None:
-        result = select_and_process_images(app)
-        if result:
-            MessageDialog(
-                title="Success",
-                message=(f"Successfully generated HTML for {len(result['images_html'])} chars.\n"
-                        f"Chosen Layout: {result['layout_class']}")
-            ).show()
+#     def on_click_upload() -> None:
+#         result = select_and_process_images(app)
+#         if result:
+#             MessageDialog(
+#                 title="Success",
+#                 message=(f"Successfully generated HTML for {len(result['images_html'])} chars.\n"
+#                         f"Chosen Layout: {result['layout_class']}")
+#             ).show()
 
-    tb.Button(app, text="Add Setup Photos to Report", command=on_click_upload, bootstyle=PRIMARY).pack(expand=YES)
-    app.mainloop()
+#     tb.Button(app, text="Add Setup Photos to Report", command=on_click_upload, bootstyle=PRIMARY).pack(expand=YES)
+#     app.mainloop()
