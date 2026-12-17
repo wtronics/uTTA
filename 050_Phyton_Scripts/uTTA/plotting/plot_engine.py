@@ -47,7 +47,8 @@ class UttaPlotConfiguration:
     """
     def __init__(self, data: Union[List[Dict[str, Any]], Dict[str, Any]], title: str, x_label: str, y_label: str, plot_type: str = "line",
                  x_scale: str = "linear", x_scale_formatter: Optional[Any] = None, y_scale: str = "linear", y_scale_formatter: Optional[Any] = None, style: Optional[Dict[str, Any]] = None,
-                 secondary_data: Optional[Union[List[Dict[str, Any]], Dict[str, Any]]] = None, secondary_y_label: Optional[str] = None):
+                 secondary_data: Optional[Union[List[Dict[str, Any]], Dict[str, Any]]] = None, secondary_y_label: Optional[str] = None,
+                 vertical_lines: Optional[List[Dict[str, Any]]] = None):
         """Initializes the plot configuration.
 
         Args:
@@ -63,6 +64,7 @@ class UttaPlotConfiguration:
             style (Optional[Dict[str, Any]]): Styling information dictionary. Defaults to None.
             secondary_data (Optional[Union[List[Dict[str, Any]], Dict[str, Any]]]): Secondary Y-axis data. Defaults to None.
             secondary_y_label (Optional[str]): Label text for secondary y-axis. Defaults to None.
+            vertical_lines (Optional[List[Dict[str, Any]]]): Vertical Lines as plot annotations also shown in the legend. Defaults to None. 
         """
         # Ensure data and secondary_data are stored as lists internally for uniform iteration
         if isinstance(data, dict):
@@ -84,6 +86,7 @@ class UttaPlotConfiguration:
         self.y_scale_formatter = y_scale_formatter
         self.style = style or {} # for optional use of matplotlib styling parameters
         self.secondary_y_label = secondary_y_label or ""
+        self.vertical_lines = vertical_lines or []
 
 
 class UttaPlotData:
@@ -183,7 +186,12 @@ class UttaPlotData:
             # Logic for dual Y-axis plots
             # ==========================================================
             if config.plot_type == "dual_y_axis":
-                ax2 = ax.twinx()
+                ax2 = item.get("ax2")
+                if ax2 is None or ax2 not in self.figure.get_axes():
+                    ax2 = ax.twinx()
+                    item["ax2"] = ax2
+                else:
+                    ax2.clear()
                 
                 # Axis 1: Primary data
                 for line in config.data:
@@ -219,6 +227,11 @@ class UttaPlotData:
             # Logic for standard line plots
             # ==========================================================
             elif config.plot_type == "line":
+                stale_ax2 = item.get("ax2")
+                if stale_ax2 is not None:
+                    if stale_ax2 in self.figure.get_axes():
+                        stale_ax2.remove()
+                    item["ax2"] = None
 
                 for curve in config.data:
                     lbl = curve.get("label", "Data")
@@ -246,11 +259,19 @@ class UttaPlotData:
             current_col = item["col"]
 
             # Vertical lines for this specific plot
-            for vline in self.vertical_lines:
-                if vline["row"] == current_row and vline["col"] == current_col:
-                    ax.axvline(x=vline["x"], **vline["kwargs"])
-                    if "label" in vline["kwargs"]:
-                        num_plots += 1
+            for vline in config.vertical_lines:
+                x_val = vline.get("x")
+                if x_val is None or not np.isfinite(x_val):
+                    continue
+                lbl = vline.get("label", f"x = {x_val:.4g}")
+                is_visible = self._visibility_cache.setdefault((ax_idx, lbl), True)
+                vline_kwargs = dict(vline.get("kwargs", {}))
+                for key in ("color", "linestyle", "linewidth", "alpha", "zorder"):
+                    if key in vline and key not in vline_kwargs:
+                        vline_kwargs[key] = vline[key]
+                vline_artist = ax.axvline(x=x_val, label=lbl, visible=is_visible, **vline_kwargs)
+                primary_lines.append((vline_artist, (ax_idx, lbl)))
+                num_plots += 1
 
             # Plot independent text labels
             for label in self.plot_labels:
@@ -301,6 +322,10 @@ class UttaPlotData:
         if self.rows > 0 and self.cols > 0:
             gs = GridSpec(self.rows, self.cols, figure=self.figure)
 
+            # Reset stale secondary axis references before creating new grid axes
+            for item in self.plot_mapping:
+                item["ax2"] = None
+
             # Add a new axis for every registered mapping within the new grid
             for item in self.plot_mapping:
                 r, c = item["row"], item["col"]
@@ -324,7 +349,7 @@ class UttaPlotData:
             # Update the plot function in case the mapping existed
             existing_item["func"] = config_func
         else:
-            self.plot_mapping.append({"row": row, "col": col, "func": config_func, "ax": None})
+            self.plot_mapping.append({"row": row, "col": col, "func": config_func, "ax": None, "ax2": None})
             self._grid_needs_rebuild = True
 
     def delete_column(self, col_index: int) -> None:
