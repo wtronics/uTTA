@@ -333,13 +333,13 @@
                 {{RC_Fit_Info['OverlayPlotHTML'] | safe}}
             </details>
 
-            <details open>
+            <details>
                 <summary>{{chapter_no}}.2. Z<sub>th</sub> Fit Residual Error (&Delta;Z<sub>th</sub>)</summary>
                 {{RC_Fit_Info['ErrorPlotHTML'] | safe}}
                 <p><strong>Foster RMSE:</strong> {{'%.4E K/W' | format(RC_Fit_Info['FosterRMSE']|float)}}</p>
             </details>
 
-            <details open>
+            <details>
                 <summary>{{chapter_no}}.3. Foster RC Network Model</summary>
                 {{RC_Fit_Info['Foster']['SchematicHTML'] | safe}}
                 <div class="table-wrapper">
@@ -379,7 +379,7 @@
             </details>
 
             {% if RC_Fit_Info['Cauer']['Available'] %}
-            <details open>
+            <details>
                 <summary>{{chapter_no}}.4. Cauer RC Network Model</summary>
                 {{RC_Fit_Info['Cauer']['SchematicHTML'] | safe}}
                 <div class="table-wrapper">
@@ -429,11 +429,11 @@
                 <summary>{{chapter_no}}.1. Reconstructed vs. Input Z<sub>th</sub></summary>
                 {{PlotDeconvZth | safe}}
             </details>
-            <details open>
+            <details>
                 <summary>{{chapter_no}}.2. Deconvolved Time-Constant Spectrum</summary>
                 {{PlotDeconvSpectrum | safe}}
             </details>
-            <details open>
+            <details>
                 <summary>{{chapter_no}}.3. Residual Deconvolution Error</summary>
                 {{PlotDeconvError | safe}}
             </details>
@@ -503,7 +503,7 @@
 				{{PlotCoolingMeasDiode | safe}}
 			</details>
 			
-			<details open>
+			<details>
 				<summary>{{chapter_no}}.2. Cooling phase start interpolation</summary>
 				{{PlotStartInterpolation | safe}}			
 				<div class="table-wrapper">
@@ -529,7 +529,7 @@
 			</details>
         </details>
 		
-		<details open>
+		<details>
 			{% set chapter_no = chapter_no + 1 %}
             <summary>{{chapter_no}}. Z<sub>th</sub> Measurement Data in Table View</summary>
 			<div class="table-wrapper">
@@ -561,7 +561,7 @@
 			</div>	
         </details>
 
-        <details open>
+        <details>
 			{% set chapter_no = chapter_no + 1 %}
             <summary>{{chapter_no}}. TSP Calibration</summary>
             <h3>TSP Calibration Values</h3>
@@ -598,7 +598,7 @@
 			</div>	
         </details>
 		
-		<details open>
+		<details>
 			{% set chapter_no = chapter_no + 1 %}
             <summary>{{chapter_no}}. Measurement Information</summary>
             <h3>{{chapter_no}}.1 Setup Information</h3>
@@ -643,6 +643,40 @@
 				{% endif %}
 			</div>	
         </details>
+
+        {% if Signal_Quality is defined and Signal_Quality and Signal_Quality['plateaus'] %}
+        <details open>
+            {% set chapter_no = chapter_no + 1 %}
+            <summary>{{chapter_no}}. Signal Quality &amp; Plateau Noise Assessment ({{Signal_Quality['rating']}})</summary>
+            <p><strong>SNR:</strong> {{'%.1f dB' | format(Signal_Quality['snr_db']|float) if Signal_Quality['snr_db'] is not none else 'n/a'}} &nbsp;|&nbsp; <strong>&Delta;V<sub>total</sub>:</strong> {{'%.2f mV' | format(Signal_Quality['delta_v_total']*1000|float)}}</p>
+            <table class="zth-table" id="signal_quality_table" style="width: 85%;">
+                <thead>
+                    <tr>
+                        <th>Plateau</th>
+                        <th>Samples</th>
+                        <th>RMS Noise [mV]</th>
+                        <th>Peak-to-Peak [mV]</th>
+                        <th>Drift [mV/s]</th>
+                        <th>RMS &Delta;T [mK]</th>
+                        <th>RMS Z<sub>th</sub> [mK/W]</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for key, p in Signal_Quality['plateaus'].items() %}
+                    <tr>
+                        <td>{{p['name']}}</td>
+                        <td>{{p['samples']}}</td>
+                        <td>{{'%.3f' | format(p['rms_v']*1000|float)}}</td>
+                        <td>{{'%.3f' | format(p['pp_v']*1000|float)}}</td>
+                        <td>{{'%.3f' | format(p['drift_v_per_s']*1000|float)}}</td>
+                        <td>{{'%.2f' | format(p['rms_temp_k']*1000|float) if p['rms_temp_k'] is not none else '-'}}</td>
+                        <td>{{'%.2f' | format(p['rms_zth_k_per_w']*1000|float) if p['rms_zth_k_per_w'] is not none else '-'}}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </details>
+        {% endif %}
 
         {% if Test_Setup_Photo == True%}
         <details open>

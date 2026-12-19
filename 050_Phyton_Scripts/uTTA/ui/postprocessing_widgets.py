@@ -35,7 +35,7 @@ import ttkbootstrap as ttk
 
 from plotting.plot_engine import UttaPlotData
 from processing.pipeline import UttaZthProcessing
-
+from ui.signal_quality_panel import SignalQualityPanel
 
 class MeasurementPlotsWidget(ttk.Frame):
     """Widget displaying primary measurement, cooling, and thermocouple plots."""
@@ -187,6 +187,9 @@ class MeasurementInfoWidget(ttk.Frame):
         self.out_p_heat = ttk.Label(master=self.frm_heating_info, text="")
         self.out_p_heat.grid(row=2, column=1, padx=10, pady=10, sticky=W)
 
+        self.signal_quality_panel = SignalQualityPanel(self.parent)
+        self.signal_quality_panel.grid(row=4, column=2, columnspan=3, rowspan=5, sticky="ew", padx=4, pady=(6, 4))
+
     def update_widget(self, data: UttaZthProcessing) -> None:
         """Refreshes displayed metadata, calibration coefficients, and heating values.
 
@@ -195,6 +198,10 @@ class MeasurementInfoWidget(ttk.Frame):
         """
         meta = data.meta_data
         zth_res = data.zth_result
+
+        if hasattr(self, "signal_quality_panel"):
+            print(data.signal_quality)
+            self.signal_quality_panel.update_from_utta_data(data)
 
         self.out_tpreheat.configure(text=f"{meta.TPreheat:,} s")
         self.out_theating.configure(text=f"{meta.THeating:,} s")
@@ -207,8 +214,8 @@ class MeasurementInfoWidget(ttk.Frame):
 
         self.out_fileversion.configure(text=meta.Measurement.get("FileVersion", "unknown"))
         self.out_device.configure(text=meta.Measurement.get("DeviceVersion", "unknown"))
-        # TODO: Add scalability to this loop
-        for idx in range(0, 3):
+
+        for idx in range(0, data.meta_data.UseableChannels):
             ch = f"TSP{idx}"
             coeffs = meta.Channels[ch].coeffs
             coeff_units = meta.Channels[ch].coeff_units

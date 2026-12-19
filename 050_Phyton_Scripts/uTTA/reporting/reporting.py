@@ -538,6 +538,9 @@ def create_measurement_report(
     utta_dict["InterpolOffset"] = zth_res.extrapolation_offset
     utta_dict["InterpolDieSize"] = zth_res.estimated_die_size_mm2
 
+    sq = getattr(utta_data, "signal_quality", None)
+    utta_dict["Signal_Quality"] = sq.to_dict() if sq is not None else None
+
     # Primary Zth curve with horizontal reference line for total_cauer_rth
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=meas.time_cooling, y=zth_2d[0, :], name=utta_dict["Channels"]["TSP0"].channel_name))

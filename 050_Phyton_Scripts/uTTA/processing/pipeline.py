@@ -26,6 +26,7 @@ from plotting.plot_engine import UttaPlotConfiguration
 from plotting import zth_plots
 from processing.pyrth_adapter import DeconvolutionResult, run_deconvolution_with_pyrth
 from processing.cooling import (calculate_cooling_curve, calculate_tsp_start_voltages, interpolate_zth_curve_start, )
+from processing.signal_quality import evaluate_measurement_signal_quality, SignalQualityReport
 
 
 class UttaZthProcessing:
@@ -66,6 +67,8 @@ class UttaZthProcessing:
         self.diff_struc = np.array([])
         self.cauer_r = np.array([])
         self.cauer_c = np.array([])
+
+        self.signal_quality: SignalQualityReport | None = None
 
         # Processing state flags
         self.flag_heating_calculated = False
@@ -130,6 +133,21 @@ class UttaZthProcessing:
 
         self.meta_data.FlagImportSucessful = True
         self.logger.info(f"SUCCESS: File import <{file_nam}> completed")
+
+        tsp0 = self.meta_data.Channels.get("TSP0")
+        k_factor = float(tsp0.coeffs[1]) if (tsp0 is not None and len(getattr(tsp0, "coeffs", [])) > 1) else None
+        p_heat = float(getattr(self.zth_result, "p_heat", 0.0) or 0.0)
+        udiode_ch0 = np.asarray(self.measurement.udiode_full, dtype=np.float64)
+        if udiode_ch0.ndim > 1:
+            udiode_ch0 = udiode_ch0[0, :]
+        self.signal_quality = evaluate_measurement_signal_quality(time_full=self.measurement.time_full,
+                                                            udiode_ch0=udiode_ch0,
+                                                            t_preheat=self.meta_data.TPreheat,
+                                                            t_heating=self.meta_data.THeating,
+                                                            t_cooling=self.meta_data.TCooling,
+                                                            channel_name=getattr(tsp0, "channel_name", "TSP0"),
+                                                            k_factor_v_per_k=k_factor,
+                                                            p_heat_w=p_heat if p_heat > 0.0 else None, )
         return True
 
     def interpolate_to_common_timebase(self) -> TspCalibrationInterpData:
