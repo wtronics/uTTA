@@ -564,7 +564,7 @@ void SetChannelDescription(SCPI_C commands, SCPI_P parameters, USART_TypeDef *hu
 
 		int8_t CalStatus = 0;
 		CalStatus = atoi(parameters[5]);
-		if (CalStatus >=0 && CalStatus < 3){
+		if (CalStatus >= 0 && CalStatus <= 3){
 			Channels[ChNo].CalStatus = (uint8_t)CalStatus;
 		}
 
