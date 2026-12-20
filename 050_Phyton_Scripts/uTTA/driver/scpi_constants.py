@@ -97,28 +97,28 @@ class OffsetChannel(Enum):
 class MeasurementStates(Enum):
     """
     Args:
-        Enum (_type_): Current internal state machine state of the uTTA measurement device. 
+        Enum (_type_): Current internal state machine state of the uTTA measurement device.
                         The state numbers equal the internal enum numbers of the uTTA software.
-    """    
-    Meas_State_Idle = 0		# 0 :  Measurement system is not active
-    Meas_State_Init = 1,
-    Meas_State_GDPowerCheck = 2,
-    Meas_State_InitMeasFile = 3,
-    Meas_State_Preheating = 4,
-    Meas_State_PrepHeating = 5,
-    Meas_State_Heating = 6,
-    Meas_State_PrepCooling = 7,
-    Meas_State_Cooling =8,
-    Meas_State_Deinit = 9,
-    Meas_State_CloseLog = 10,
-    Test_State_Init = 11,
-    Test_State_GDPowerOn = 12,
-    Test_State_GPPowerCheck = 13,
-    Test_State_Cal = 14,
-    Test_State_DeInit = 15,
-    Test_State_Exit = 16,
-    Temp_State_Init = 17,
-    Temp_State_Heat = 18,
-    Temp_State_Settle = 19,
-    Temp_State_Measure = 20,
+    """
+    Meas_State_Idle = 0          # 0 : Measurement system is not active
+    Meas_State_Init = 1
+    Meas_State_GDPowerCheck = 2
+    Meas_State_InitMeasFile = 3
+    Meas_State_Preheating = 4
+    Meas_State_PrepHeating = 5
+    Meas_State_Heating = 6
+    Meas_State_PrepCooling = 7
+    Meas_State_Cooling = 8
+    Meas_State_Deinit = 9
+    Meas_State_CloseLog = 10
+    Test_State_Init = 11
+    Test_State_GDPowerOn = 12
+    Test_State_GPPowerCheck = 13
+    Test_State_Cal = 14
+    Test_State_DeInit = 15
+    Test_State_Exit = 16
+    Temp_State_Init = 17
+    Temp_State_Heat = 18
+    Temp_State_Settle = 19
+    Temp_State_Measure = 20
     Temp_State_Deinit = 21
