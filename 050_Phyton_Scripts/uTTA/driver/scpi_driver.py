@@ -34,6 +34,7 @@ https://creativecommons.org/licenses/by-nc-sa/4.0/
 import os
 import queue
 import re
+import textwrap
 import threading
 import time
 from datetime import datetime
@@ -44,6 +45,8 @@ import serial.tools.list_ports
 
 import driver.scpi_constants as scpi_consts
 from in_out.cal_files import read_calfile2dict
+from core.models import AdcChannelCalibration, TspSensorCalibration, MeasurementSample, RawMeasurementSample, ChannelConfig
+
 
 
 def list_serial_ports(pid: str | None = None, vid: str | None = None, name: str | None = None) -> list[dict[str, Any]]:
@@ -99,6 +102,7 @@ class uTTA_Serial_Communication:
         self.running = True
         self.send_termination = "\n"
         self.device_id = None
+        self._channels = ChannelConfig()
 
         # Separate locks for serial I/O and shared reader/writer state.
         self._io_lock = threading.Lock()
@@ -116,6 +120,14 @@ class uTTA_Serial_Communication:
 
         # Queue for incoming asynchronous measurement data streams.
         self.meas_data_queue: queue.Queue[str] = queue.Queue()
+
+        self.monitor_queue: queue.Queue[tuple[str, str]] = queue.Queue()
+
+        # internal shadow copy of the device calibration
+        self.system_calibration: dict[str, AdcChannelCalibration] = {}
+        self.v_offs0: float = 0.0
+        self.v_offs1: float = 0.0
+
 
         print(f"Device Name: {self.ser.name}")
 
@@ -220,14 +232,17 @@ class uTTA_Serial_Communication:
             if qualifier is not None and qualifier in last_line:
                 # Standard command confirmation or expected qualifier received.
                 print(f"Received: \033[95m {payload} \033[0m")
+                self.monitor_queue.put(("RX", payload))
                 self.response_queue.put(payload)
                 self._response_qualifier = None
                 self._multiline_response = False
                 self._multiline_buffer.clear()
                 self.line_count = 0
+
             elif last_line.startswith("Error"):
                 # Device returned an error message.
                 print(f"\033[91mErr Received: {last_line} \033[0m")
+                self.monitor_queue.put(("ERR", payload))  
                 self.response_queue.put(last_line)
                 self._response_qualifier = None
                 self._multiline_response = False
@@ -237,6 +252,7 @@ class uTTA_Serial_Communication:
             elif last_line.startswith("#M;"):
                 # Continuous measurement data packet.
                 print(f"Meas  Received: \033[94m {last_line} \033[0m")
+                self.monitor_queue.put(("RX", payload)) 
                 self.meas_data_queue.put(last_line)
             elif last_line.startswith("Measurement completed!"):
                 # Signal indicating measurement process finish.
@@ -271,6 +287,8 @@ class uTTA_Serial_Communication:
         print(f"Sending: \033[96m {full_cmd}, Multiline: {multiline_response}\033[0m")
         with self._io_lock:
             self.ser.write(full_cmd)
+            self.monitor_queue.put(("TX", cmd))
+
 
     def _send_command_async(self, cmd: str, resp_qualifier: str | None = None, timeout: float = 2, multiline_response: bool = False) -> None:
         """Sends an SCPI command asynchronously without waiting for a synchronous response.
@@ -302,7 +320,7 @@ class uTTA_Serial_Communication:
         Returns:
             bool: True if measurement is completed or stopped, False otherwise.
         """
-        return self.measurement_running != scpi_consts.MeasureAction.START
+        return self._measurement_running != scpi_consts.MeasureAction.START
 
     def get_measurement_data(self) -> tuple[bool, str]:
         """Fetches the latest line from the measurement data queue.
@@ -806,50 +824,126 @@ class uTTA_Serial_Communication:
             status["Error"] = "No DUT name given"
         return success, status
 
-    def set_ch_description(self, meas_ch_no: int, ch_name: str, ch_cal: dict) -> tuple[bool, dict]:
-        """Sets the description and calibration parameters of a single measurement channel.
+    @staticmethod
+    def split_measurement_note(description: str) -> list[str]:
+        """Split a user note into up to four SCPI-compatible blocks.
+
+        Explicit newlines start new blocks. Long paragraphs wrap at word
+        boundaries when possible; blank lines are omitted. All content is
+        validated before any SCPI command is transmitted.
+
+        Args:
+            description (str): Note text entered in the GUI.
+
+        Returns:
+            list[str]: Up to four ASCII blocks of at most 64 bytes each.
+
+        Raises:
+            TypeError: If description is not a string.
+            ValueError: If characters are unsupported or the note is too long.
+        """
+        if not isinstance(description, str):
+            raise TypeError("Measurement note must be a string")
+
+        description = description.replace("\r\n", "\n").replace("\r", "\n")
+        if any(
+            (ord(char) < 32 and char != "\n")
+            or ord(char) > 126
+            or char in ",;"
+            for char in description
+        ):
+            raise ValueError("Only printable ASCII without ',' or ';' is supported")
+
+        blocks: list[str] = []
+        for paragraph in description.split("\n"):
+            paragraph = " ".join(paragraph.split())
+            if not paragraph:
+                continue
+            blocks.extend(textwrap.wrap(
+                paragraph,
+                width=64,
+                break_long_words=True,
+                break_on_hyphens=False,
+            ))
+        if len(blocks) > 4:
+            raise ValueError("Measurement note exceeds four blocks of 64 characters")
+        if any(block == "-" for block in blocks):
+            raise ValueError("A standalone '-' is reserved for the clear command")
+        return blocks
+
+    def clear_measurement_note(self) -> bool:
+        """Clear all four note lines in device RAM.
+
+        Returns:
+            bool: True when the device acknowledges the global clear.
+        """
+        success, _ = self._send_command(
+            "MEAS:NOTE 0,-", resp_qualifier="OK NOTE CLEAR"
+        )
+        return success
+
+    def set_measurement_note(self, description: str) -> bool:
+        """Replace the entire device note with a wrapped description.
+
+        The text is validated before clearing. A clear is sent before any
+        new blocks to ensure unused slots do not retain old content. If a
+        block fails, a best-effort clear prevents partial descriptions from
+        unintentionally appearing in the subsequent measurement file.
+
+        Args:
+            description (str): Arbitrary-length input, limited to four
+                transmitted blocks containing at most 64 ASCII bytes each.
+
+        Returns:
+            bool: True if clear and every subsequent block were accepted.
+
+        Raises:
+            TypeError: If description is not a string.
+            ValueError: If any unsupported character or excess text occurs.
+        """
+        blocks = self.split_measurement_note(description)
+        if not self.clear_measurement_note():
+            return False
+
+        for index, block in enumerate(blocks):
+            success, _ = self._send_command(
+                f"MEAS:NOTE {index},{block}",
+                resp_qualifier=f"OK NOTE {index}",
+            )
+            if not success:
+                self.clear_measurement_note()
+                return False
+        return True
+
+    def set_ch_description(self, meas_ch_no: int, calibration: TspSensorCalibration) -> tuple[bool, TspSensorCalibration | None]:
+        """Set a TSP calibration and return the device-confirmed dataclass.
         This parameter is locked during a normal measurement and can only be written while 
         the measurement is stopped. In Test-Mode the parameter can be changed on the fly.
 
         Args:
-            meas_ch_no (int): Target channel index (0 for heated, 1..3 for monitored).
-            ch_name (str): Label identifier (max 30 chars).
-            ch_cal (dict): Channel calibration map with Offset, LinGain, QuadGain, CalStatus.
-
+            meas_ch_no (int): Zero-based measurement channel index (0 for heated, 1..3 for monitored).
+            calibration (TspSensorCalibration): Name, coefficients, and calibration status.
         Returns:
-            tuple[bool, dict]: Success status and configured channel parameter dictionary.
+            tuple[bool, TspSensorCalibration | None]: Success status and device-confirmed parameters or error.
+                        None indicates either a command error or an invalid device response.
         """
-        key_names = ["Offset", "LinGain", "QuadGain", "CalStatus"]
-        ret_params: dict[str, Any] = {}
-
-        for k in key_names:
-            if k not in ch_cal:
-                ret_params["Error"] = f"Missing parameter in calibration: >{k}<"
-                return False, ret_params
-
-        if 0 <= meas_ch_no <= 3:
-            max_chars = 30
-            name = ch_name[:max_chars] if len(ch_name) > max_chars else ch_name
-            name = re.sub("[^a-zA-Z0-9]", "_", name)
-            scale = 1000000
-            cmd = (
-                f"MEAS:CHDESC {meas_ch_no + 1},{name},"
-                f"{ch_cal['Offset'] * scale},{ch_cal['LinGain'] * scale},"
-                f"{ch_cal['QuadGain'] * scale},{ch_cal['CalStatus']}")
-            success, msg = self._send_command(cmd, resp_qualifier="#CH ")
-            if success:
-                params = msg.replace("#CH ", "").split(";")
-                ret_params["CH_No"] = int(params[0])
-                ret_params["CH_Name"] = str(params[1])
-                ret_params["Offset"] = float(params[2])
-                ret_params["LinGain"] = float(params[3])
-                ret_params["QuadGain"] = float(params[4])
-            else:
-                ret_params["Error"] = msg
-            return success, ret_params
-
-        ret_params["Error"] = f"1.003 {self.error_codes['1.003']}"
-        return False, ret_params
+        try:
+            cmd = calibration.to_scpi_chdesc_command(meas_ch_no)
+        except (AttributeError, TypeError, ValueError) as exc:
+            print(f"Invalid TSP calibration: {exc}")
+            return False, None
+        success, response = self._send_command(cmd, resp_qualifier="#CH ")
+        if not success:
+            print(f"MEAS:CHDESC failed: {response}")
+            return False, None
+        try:
+            confirmed = TspSensorCalibration.from_scpi_chdesc_response(
+                response, calibration, meas_ch_no
+            )
+        except (ValueError, TypeError) as exc:
+            print(f"Invalid MEAS:CHDESC response: {exc}")
+            return False, None
+        return True, confirmed
 
     def set_measure(self, action: scpi_consts.MeasureAction) -> tuple[bool, str]:
         """Triggers or stops an active device measurement run.
@@ -877,27 +971,33 @@ class uTTA_Serial_Communication:
         """
         return self._send_command(f"SYST:MODE {mode.name}", resp_qualifier="OK")
 
-    def get_system_calibration(self) -> tuple[bool, dict]:
-        """Retrieves global system calibration parameters from target device memory.
+    def get_system_calibration(self) -> tuple[bool, dict[str, AdcChannelCalibration]]:
+        """Read device calibration entries as typed dataclasses.
+        The dictionary keys are hardware calibration identifiers. The DAC
+        conversion factor is retained from the original SCPI driver.
 
         Returns:
-            tuple[bool, dict]: Success status and dictionary of channel/DAC calibration factors.
+            tuple[bool, dict[str, AdcChannelCalibration]]: On success, the
+            calibration mapping; on failure, an empty dictionary.
         """
-        out_cal: dict[str, Any] = {}
         success, msg = self._send_command("SYST:CAL?", resp_qualifier="#EOF", multiline_response=True)
-        if success:
+        if not success:
+            print(f"SYST:CAL? failed: {msg}")
+            return False, {}
+        result: dict[str, AdcChannelCalibration] = {}
+        try:
             for line in msg.splitlines():
-                line_cols = line.split(",")
-                scale = 1.0
-                if len(line_cols) == 4:
-                    if line.startswith(("DAC_ISEN", "DAC_OFF")):
-                        scale = 1.0 / 1000000.0
-                    out_cal[str(line_cols[0])] = {"Offset": float(line_cols[1]) * scale,
-                                                  "LinGain": float(line_cols[2]) * scale,
-                                                  "QuadGain": float(line_cols[3]) * scale, }
-        else:
-            out_cal["Error"] = msg
-        return success, out_cal
+                line = line.strip()
+                if not line or line == "#EOF" or line == "CALIBRATION_FILE: Available":
+                    continue
+                cal = AdcChannelCalibration.from_scpi_line(line)
+                result[cal.parameter_name] = cal
+        except (ValueError, OverflowError) as exc:
+            print(f"Invalid SYST:CAL? response: {exc}")
+            return False, {}
+
+        self.system_calibration = result
+        return True, result
 
     def get_system_error_status(self) -> tuple[bool, list]:
         """Reads hardware event status register (*ESR?) flags.
@@ -950,6 +1050,11 @@ class uTTA_Serial_Communication:
             if ret_val == 2:
                 return False, f"3.007 {self.error_codes['3.007']}"
             if ret_val == 1:
+                if channel == scpi_consts.OffsetChannel.CH0:
+                    self.v_offs0 = voltage
+
+                elif channel == scpi_consts.OffsetChannel.Ch1_2_3:
+                    self.v_offs1 = voltage
                 return True, "OK"
             return False, f"1.003 {self.error_codes['1.003']}"
         return success, msg
@@ -1176,3 +1281,134 @@ class uTTA_Serial_Communication:
             status["Error"] = msg
         return success, status
 
+    def calibrate_measurement(self, raw: RawMeasurementSample) -> MeasurementSample:
+
+        cal = self.system_calibration
+
+        diode_voltages = []
+
+        for ch in range(self._channels.diode_count):
+
+            # Select differential amplifier calibration
+            diff_cal = cal[f"DIFF{ch}"]
+
+            if ch == 0:
+                # Variable PGA for heated channel
+                pa_name = f"PA_0{raw.pga_gain}"
+                v_offset = self.v_offs0
+
+            else:
+                # Fixed gain for monitored channels
+                pa_name = f"PA_{ch}0"
+                v_offset = self.v_offs1
+
+            pa_cal = cal[pa_name]
+
+            voltage = AdcChannelCalibration.scale_signal_chain(adc_counts=raw.adc_diode[ch], pa_cal=pa_cal, diff_cal=diff_cal, v_offset=v_offset, )
+
+            diode_voltages.append(float(voltage))
+
+        current = cal["ADC_I"].scale_current_channel(raw.adc_current)
+
+        return MeasurementSample(
+            state=raw.state,
+            pga_gain=raw.pga_gain,
+            diode_voltages=tuple(diode_voltages),
+            current=float(current),
+            thermocouples=raw.thermocouples,
+        )
+
+    def parse_measurement_line(self, line: str) -> RawMeasurementSample | None:
+        """Parses a raw SCPI measurement data packet.
+        Message Format:
+
+        #M;dd;dd;dddd;dddd;dddd;dddd;ff.ff;ff.ff;ff.ff;ff.ff\n
+            ^  ^   ^    ^    ^    ^    ^     ^     ^     ^-------- Thermocouple 4 temperature value  [0.0...127.0]
+            |  |   |    |    |    |    |     |     +-------------- Thermocouple 3 temperature value  [0.0...127.0]
+            |  |   |    |    |    |    |     +-------------------- Thermocouple 2 temperature value  [0.0...127.0]
+            |  |   |    |    |    |    +-------------------------- Thermocouple 1 temperature value  [0.0...127.0]
+            |  |   |    |    |    +------------------------------- Current measurement ADC raw value [0...4095]
+            |  |   |    |    +------------------------------------ Diode Channel 2 ADC raw value     [0...4095]
+            |  |   |    +----------------------------------------- Diode Channel 1 ADC raw value     [0...4095]
+            |  |   +---------------------------------------------- Diode Channel 0 ADC raw value     [0...4095]
+            |  +-------------------------------------------------- Current PGA setting               [0...3]
+            +----------------------------------------------------- Internal state machine state      [0...21]
+
+        Args:
+            line (str): Raw measurement packet starting with '#M;'.
+
+        Returns:
+            MeasurementSample | None:
+                Parsed measurement values or None if invalid.
+
+
+        """
+
+        if not line.startswith("#M;"):
+            return None
+
+        fields = line.strip().split(";")
+        cfg = self._channels
+
+        # Prefix + 10 values
+        if len(fields) != cfg.expected_meas_fields:
+            return None
+
+        try:
+            state = int(fields[1])
+            pga = int(fields[2])
+
+            adc_start = 3
+            adc_end = adc_start + cfg.adc_channel_count
+            tc_end = adc_end + cfg.thermocouple_count
+
+            adc_diode = tuple(int(v) for v in fields[adc_start:adc_start + cfg.diode_count])
+            adc_current = tuple(int(v) for v in fields[adc_start + cfg.diode_count:adc_end])
+            tc = tuple(float(v) for v in fields[adc_end:tc_end])
+        except ValueError:
+            return None
+        
+        state_min, state_max = cfg.state_range
+        pga_min, pga_max = cfg.pga_range
+        adc_min, adc_max = cfg.adc_range
+        tc_min, tc_max = cfg.tc_range
+
+        if not (state_min <= state <= state_max) or not (pga_min <= pga <= pga_max):
+            return None
+        if any(not (adc_min <= v <= adc_max) for v in (*adc_diode, *adc_current)):
+            return None
+        if any(not (tc_min <= v <= tc_max) for v in tc):
+            return None
+        
+        # Keep single-current compatibility while preserving all parsed current ADCs.
+        primary_current_adc = adc_current[0] if adc_current else 0
+        return RawMeasurementSample(
+            state=state,
+            pga_gain=pga,
+            adc_diode=adc_diode,
+            adc_current=primary_current_adc,
+            thermocouples=tc,
+        )
+
+    def get_calibrated_measurement_data(self) -> tuple[bool, MeasurementSample | None]:
+        """Read and calibrate the next measurement packet."""
+
+        available, line = self.get_measurement_data()
+
+        if not available:
+            return False, None
+
+        raw = self.parse_measurement_line(line)
+
+        if raw is None:
+            return False, None
+
+        if not self.system_calibration:
+            return False, None
+
+        try:
+            sample = self.calibrate_measurement(raw)
+        except (KeyError, ValueError):
+            return False, None
+
+        return True, sample
