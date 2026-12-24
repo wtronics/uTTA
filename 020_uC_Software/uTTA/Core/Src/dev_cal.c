@@ -146,6 +146,24 @@ int8_t WriteFileHeaderToFile(lfs_t *lfs, lfs_file_t *file){
 	sprintf(LogWriteBfr,"Device;" UTTA_OWNER ", SN" UTTA_SERIAL_NO "\n");
 	EvalLFSError(LFS_WRITE_STRING(lfs, file, LogWriteBfr));
 
+	/*
+	 * Write the four measurement note slots.
+	 * Each slot is written exactly once, including empty slots; an empty
+	 * value means that the note line was not provided or was cleared.
+	 *
+	 * Writing the prefix, content, and newline separately avoids using
+	 * LogWriteBfr for a 64-byte note, since its capacity is independent
+	 * of the SCPI receive buffer capacity. The SCPI callback rejects all
+	 * semicolons and line breaks so the UMF field structure is preserved.
+	 * Place these records before the ADC column header, which marks the
+	 * transition from metadata to measurement samples.
+	 */
+
+	for (uint8_t note_idx = 0; note_idx < 4; ++note_idx) {
+		sprintf(LogWriteBfr,"Note%d;%s\n",note_idx,  MeasurementNote[note_idx]);
+	}
+	EvalLFSError(LFS_WRITE_STRING(lfs, file, "ADC1;ADC2;ADC3;ADC4\n"));
+
 	Write_CalibrationToFile(lfs, file);
 
 	snprintf(LogWriteBfr,TX_BFR_SIZE ,"CH1 Name;%s;%f;%f;%f;%d\n",Channels[0].CH_Name,Channels[0].CH_Offs,Channels[0].CH_LinGain,Channels[0].CH_QuadGain, Channels[0].CalStatus);
