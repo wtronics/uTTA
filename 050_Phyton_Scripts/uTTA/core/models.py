@@ -12,11 +12,66 @@ Version:        1.0.0
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from enum import Enum
 from datetime import date, datetime
 import numpy as np
+
+@dataclass(frozen=True)
+class ChannelConfig:
+    """Configuration of the measurement channels.
+
+    Args:
+        diode_count (int): Number of diode measurement channels (ch0 is heated, others are monitored).
+        thermocouple_count (int): Number of thermocouple channels.
+        current_count (int): Number of current measurement channels.
+        state_range (tuple[int, int]): Valid inclusive range for internal state machine values.
+        pga_range (tuple[int, int]): Valid inclusive range for PGA gain indices.
+        adc_range (tuple[int, int]): Valid inclusive raw ADC count range.
+        tc_range (tuple[float, float]): Valid inclusive thermocouple temperature range in °C.
+    """
+
+    diode_count: int = 3
+    thermocouple_count: int = 4
+    current_count: int = 1
+    state_range: tuple[int, int] = (0, 21)
+    pga_range: tuple[int, int] = (0, 3)
+    adc_range: tuple[int, int] = (0, 4095)
+    tc_range: tuple[float, float] = (0.0, 127.0)
+
+    @property
+    def diode_indices(self) -> range:
+        """Return the indices of all diode channels including the heated channel."""
+        return range(self.diode_count)
+
+    @property
+    def monitor_diode_indices(self) -> range:
+        """Return the indices of all monitoring diode channels."""
+        if self.diode_count > 0:
+            return range(1, max(1, self.diode_count))
+        return range(0, 0)
+
+    @property
+    def thermocouple_indices(self) -> range:
+        """Return the indices of all thermocouple channels."""
+        return range(self.thermocouple_count)
+
+    @property
+    def current_indices(self) -> range:
+        """Return the indices of all current sense channels."""
+        return range(self.current_count)
+
+    @property
+    def adc_channel_count(self) -> int:
+        """Return total raw ADC values per sample (diodes plus currents)."""
+        return self.diode_count + self.current_count
+
+    @property
+    def expected_meas_fields(self) -> int:
+        """Return total semicolon-delimited fields in a '#M;' frame including prefix."""
+        # Format: #M;state;pga;<diode_adc...>;<current_adc...>;<tc...>
+        return 3 + self.adc_channel_count + self.thermocouple_count
 
 
 @dataclass
@@ -35,6 +90,24 @@ class AdcChannelCalibration:
     lin_gain: float = 1.0
     quad_gain: float = 0.0
     unit: str = "V"
+
+    @classmethod
+    def from_scpi_line(cls, line: str) -> "AdcChannelCalibration":
+        """Parse one SYST:CAL? line (name, offset, linear, quadratic).
+
+        SCPI DAC_ISEN and DAC_OFF values use 1e6 scaling, independently
+        of the calibration-file scaling used by from_dict/to_dict.
+        """
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) != 4:
+            raise ValueError(f"Invalid SYST:CAL response line: {line!r}")
+        name = parts[0].upper()
+        _, unit = cls._scale_to_AdcChannelCalibration(name)
+        factor = 1.0e-6 if name.startswith(("DAC_ISEN", "DAC_OFF")) else 1.0
+        values = [float(value) * factor for value in parts[1:]]
+        if not all(np.isfinite(value) for value in values):
+            raise ValueError(f"Non-finite SYST:CAL coefficients for {name}")
+        return cls(name, *values, unit=unit)
 
     @classmethod
     def from_dict(cls, section: str, cal_dict: Mapping[str, Any]) -> "AdcChannelCalibration":
@@ -209,6 +282,23 @@ class AdcChannelCalibration:
         v_pa = pa_cal.pa_counts_to_voltage(adc_counts)
         return diff_cal.diff_voltage_to_input(v_pa, v_offset=v_offset)
 
+    @staticmethod
+    def signal_chain_measure_range(pa_cal: "AdcChannelCalibration", diff_cal: "AdcChannelCalibration", v_offset: float = 0.0, ) -> tuple[float, float]:
+        """Calculates the upper and lower boundary of the measurement channel while using the current setting
+
+        Args:
+            pa_cal (AdcChannelCalibration): Calibration parameters of the post-amplifier stage (PA_xx).
+            diff_cal (AdcChannelCalibration): Calibration parameters of the differential amplifier stage (DIFFx).
+            v_offset (float, optional): Applied DAC offset voltage in volts. Defaults to 0.0.
+
+        Returns:
+            tuple[float, float] : Lower and Upper measurement boundary
+        """        
+        v_min = float(AdcChannelCalibration.scale_signal_chain(adc_counts=0,pa_cal=pa_cal,diff_cal=diff_cal,v_offset=v_offset,))
+        v_max = float(AdcChannelCalibration.scale_signal_chain(adc_counts=4095,pa_cal=pa_cal,diff_cal=diff_cal,v_offset=v_offset,))
+
+        return (v_min, v_max)
+
     def scale_current_channel(self, adc_counts: np.ndarray | float) -> np.ndarray:
         """Converts raw ADC counts of the current sense channel (ADC_I) into current in amperes.
 
@@ -264,6 +354,49 @@ class TspSensorCalibration:
     calibration_date: date = field(default_factory=date.today)
     r2: float = 0.0
     notes: str = ""
+
+    def to_scpi_chdesc_command(self, channel_index: int) -> str:
+        """Build the MEAS:CHDESC command from this calibration.
+
+        Forward polynomials are scaled by 1e6; reciprocal ones are not.
+        The channel index is zero-based, while SCPI numbers start at one.
+        """
+        import re
+        if not 0 <= channel_index <= 3:
+            raise ValueError("Measurement channel must be in range 0..3")
+        if not isinstance(self.calibration_status, TspCalStatus):
+            raise ValueError("Invalid TSP calibration status")
+        if len(self.coeffs) != 3 or not all(np.isfinite(v) for v in self.coeffs):
+            raise ValueError("Expected three finite TSP calibration coefficients")
+        name = re.sub(r"[^a-zA-Z0-9]", "_", self.channel_name[:30])
+        if not name:
+            raise ValueError("TSP channel name must not be empty")
+        scale = 1.0e6 if self.calibration_status.value <= TspCalStatus.DUMMY.value else 1.0
+        coef = [f"{value * scale}" for value in self.coeffs]
+        return (f"MEAS:CHDESC {channel_index + 1},{name},"
+                f"{','.join(coef)},{self.calibration_status.value}")
+
+    @classmethod
+    def from_scpi_chdesc_response(
+        cls, response: str, original: "TspSensorCalibration", channel_index: int
+    ) -> "TspSensorCalibration":
+        """Decode a #CH acknowledgement into a copy of the original dataclass.
+
+        The device response has channel, name, and three coefficients, but
+        not status, current, dates, quality, or notes. Those are kept from
+        the original object rather than invented.
+        """
+        if not response.startswith("#CH "):
+            raise ValueError("Invalid #CH response prefix")
+        parts = [part.strip() for part in response[4:].split(";")]
+        if len(parts) != 5 or int(parts[0]) != channel_index + 1:
+            raise ValueError("Invalid #CH response fields or channel index")
+        scale = 1.0e6 if original.calibration_status.value <= TspCalStatus.DUMMY.value else 1.0
+        coefficients = [float(value) / scale for value in parts[2:]]
+        if not all(np.isfinite(value) for value in coefficients):
+            raise ValueError("Non-finite #CH response coefficients")
+        return replace(original, channel_name=parts[1], coeffs=coefficients.copy(),
+                       coeff_units=cls.set_units(original.calibration_status))
 
     @classmethod
     def from_dict(cls, section: str, cal_dict: Mapping[str, Any]) -> "TspSensorCalibration":
@@ -616,7 +749,7 @@ def _default_tsp_channels() -> dict[str, TspSensorCalibration]:
             calibration_status=TspCalStatus.DUMMY,
             notes="Default value",
         )
-        for idx in range(3)
+        for idx in range(ChannelConfig().diode_count)
     }
 
 
@@ -650,7 +783,7 @@ class UTTAMetaData:
     Channels: dict[str, TspSensorCalibration] = field(default_factory=_default_tsp_channels)
     SamplesPerDecade: int = 250
     MaxDivider: int = 17
-    UseableChannels: int = 3
+    UseableChannels: int = field(default_factory=lambda: ChannelConfig().diode_count)
     CoolingStartBlock: int = 0
     TotalBlocks: int = 0
     Voffset: list[float] = field(default_factory=lambda: [0.0, 0.0])
@@ -660,6 +793,33 @@ class UTTAMetaData:
     TCooling: float = 0.0
     FlagTSPCalibrationFile: bool = False
     FlagImportSucessful: bool = False
+
+
+@dataclass(frozen=True)
+class RawMeasurementSample:
+    """Raw measurement packet from the uTTA."""
+
+    state: int
+    pga_gain: int
+
+    adc_diode: tuple[int, ...]
+    adc_current: int
+
+    thermocouples: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class MeasurementSample:
+    """Calibrated measurement values."""
+
+    state: int
+    pga_gain: int
+
+    diode_voltages: tuple[float, ...]
+    current: float
+
+    thermocouples: tuple[float, ...]
+
 
 
 def _parse_float(data: Mapping[str, Any], keys: list[str], default: float) -> float:
@@ -700,3 +860,33 @@ def _get_float(data: Mapping[str, Any], keys: list[str], default: float) -> floa
             except ValueError:
                 continue
     return default
+
+
+from collections.abc import Mapping
+
+
+def validate_system_calibration(calibration: Mapping[str, AdcChannelCalibration],) -> tuple[bool, list[str]]:
+    """Validate the completeness of the system calibration.
+
+    Checks whether all required calibration channels defined in
+    _DEFAUL_CAL_CHANNELS are present and contain valid calibration
+    objects.
+
+    Args:
+        calibration (Mapping[str, AdcChannelCalibration]): Dictionary
+            containing calibration data indexed by channel name.
+
+    Returns:
+        tuple[bool, list[str]]: Validation status and a list of
+            missing or invalid calibration channel names.
+    """
+    invalid_channels = [
+        channel
+        for channel in _DEFAULT_CAL_CHANNELS
+        if not isinstance(
+            calibration.get(channel),
+            AdcChannelCalibration,
+        )
+    ]
+
+    return len(invalid_channels) == 0, invalid_channels
