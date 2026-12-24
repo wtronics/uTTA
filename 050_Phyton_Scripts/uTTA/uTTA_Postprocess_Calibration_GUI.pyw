@@ -9,9 +9,10 @@ Description:    GUI for postprocessing TSP calibration measurements.
                 - Interpolation of thermocouples and TSPs to a common time base
                 - Automatic detection of steady state regions for identification of valid points for TSP parameter interpolation
                 - Manual identification of steady state regions for TSP parameter interpolation
-                - TSP parameter interpolation. User selectable as pure linear or quadratic interpolation
+                - TSP parameter interpolation. User selectable as auto (AIC/BIC), linear, or quadratic
                 - Save calibration results to existing calibration file
                 - Load and Save last GUI settings when the application is opened/closed
+                - ChannelConfig-driven layout, fit validation, and calibration curve plot
 
 Author:         wtronics
 Email:          169440509+wtronics@users.noreply.github.com
@@ -32,14 +33,10 @@ The full license text can be found at:
 https://creativecommons.org/licenses/by-nc-sa/4.0/
 --------------------------------------------------------------------------
 """
-from dataclasses import field
-from matplotlib.backends.backend_tkagg import (FigureCanvasTkAgg, NavigationToolbar2Tk)  # type: ignore # matplotlib 3.9.2
-from matplotlib.figure import Figure  
-from tksheet import (Sheet, float_formatter, num2alpha, formatter)
-from quantiphy import Quantity      
-from typing import Any, Callable
+
 from datetime import datetime as dt
 from pathlib import Path
+from typing import Any
 import tkinter as tk
 import tkinter.filedialog as fd
 from tkinter import messagebox
@@ -53,7 +50,16 @@ import ttkbootstrap as ttk
 
 import in_out.cal_files as cal_files
 from core.calibration import TspCalibrationInterpData, find_static_states
-from core.models import TspSensorCalibration, _default_tsp_channels
+from core.models import ChannelConfig, TspCalStatus, TspSensorCalibration, _default_tsp_channels
+from core.tsp_fitting import (
+    DEG_TO_INTERP_MODE,
+    INTERP_MODE_LABELS,
+    INTERP_MODE_TO_DEG,
+    append_low_r2_note,
+    append_selection_note,
+    select_best_tsp_fit,
+    validate_tsp_fit,
+)
 from processing.pipeline import UttaZthProcessing
 from reporting.reporting import create_calibration_report
 from utils.ConfigManager import ConfigManager
@@ -61,13 +67,13 @@ from utils.file_helpers import select_file, split_file_path
 
 matplotlib.use("TkAgg")
 
-MaxJUT_Channels = 3
+CHANNELS = ChannelConfig()
 
-# Global definitions of column numbers. To easily adapt if needed
-# ["Step Temp", "CH0 Avg.", "CH1 Avg.", "CH2 Avg.", "Temp Avg.", "Start", "End"]
+# Global definitions of column numbers derived from ChannelConfig.
+# ["Step Temp", "CH0 Avg.", ..., "Temp Avg.", "Start", "End"]
 ColStep_StepTemp = 0
-ColStep_TSP_Voltages = range(1, 1 + MaxJUT_Channels)
-ColStep_TempAvg = 1 + MaxJUT_Channels
+ColStep_TSP_Voltages = range(1, 1 + CHANNELS.diode_count)
+ColStep_TempAvg = 1 + CHANNELS.diode_count
 ColStep_StableStart = ColStep_TempAvg + 1
 ColStep_StableEnd = ColStep_StableStart + 1
 
@@ -81,14 +87,11 @@ ColInterp_R2 = ColInterp_Quad + 1
 WINDOW_WIDTH = 1580
 WINDOW_HEIGHT = 960
 
-# Define a Type Alias for clarity
 TksheetFormatterInstance = Any
 
 # ==============================================================================
 # Quantiphy Formatting Logic
 # ==============================================================================
-
-
 def convert_SI_to_float(val: Any, **kwargs: Any) -> float:
     """Cleans German local decimal commas and converts the value to a standard float.
 
@@ -99,6 +102,7 @@ def convert_SI_to_float(val: Any, **kwargs: Any) -> float:
     Returns:
         float: Parsed floating-point value.
     """
+    _ = kwargs
     if isinstance(val, (int, float)):
         return float(val)
 
@@ -109,8 +113,8 @@ def convert_SI_to_float(val: Any, **kwargs: Any) -> float:
 
     # Case 1: Thousands separator as "." and "," as decimal point (e.g. 1.500,50)
     if "." in val_str and "," in val_str:
-        val_str = val_str.replace(".", "")   # remove thousands separators
-        val_str = val_str.replace(",", ".")   # Convert comma to point
+        val_str = val_str.replace(".", "")  # Remove thousands separators.
+        val_str = val_str.replace(",", ".")  # Convert comma to decimal point.
     # Case 2: Only decimal comma (e.g. 12,34)
     elif "," in val_str:
         val_str = val_str.replace(",", ".")
@@ -128,15 +132,14 @@ def create_quantiphy_to_str(unit: str = "") -> Any:
         Any: Formatter callback converting numeric values to unit strings.
     """
     def to_str_function(val: Any, **kwargs: Any) -> str:
+        _ = kwargs
         if val is None or val == "":
             return ""
         try:
             # Create the pyhsical object
             q = Quantity(float(val), unit)
-            
             # prec=3 -> 3 decimal digits
             return q.render(prec=3)
-            
         except (ValueError, TypeError):
             return str(val)
 
@@ -178,7 +181,7 @@ class CalApp(ttk.Window):
 
         # Central configuration schema for GUI settings
         cal_settings_scheme: list[tuple[str, str, type, str, Any]] = [
-            ("Settings", "Interpolation_Degrees", tk.IntVar, "interpolation_degrees", 1),
+            ("Settings", "Interpolation_Degrees", tk.IntVar, "interpolation_degrees", 0),
             ("Steady_State_Detection", "Min_Duration", tk.DoubleVar, "min_duration", 500.0),
             ("Steady_State_Detection", "Max_PP_Diode", tk.DoubleVar, "max_pp_diode", 0.0008),
             ("Steady_State_Detection", "Max_PP_TCK", tk.DoubleVar, "max_pp_tck", 1.55),
@@ -205,6 +208,7 @@ class CalApp(ttk.Window):
 
         self.__build_ui()
         self.update_plots()
+        self.update_calibration_fit_plot()
         self.update()
 
     def __build_ui(self) -> None:
@@ -234,7 +238,7 @@ class CalApp(ttk.Window):
         self.frm_file_btns.pack(fill=tk.X, padx=5, pady=5)
 
         self.btn_measure_file = ttk.Button(master=self.frm_file_btns, text="Measurement File",
-                                           command=self.read_measurement_file_callback, width=14)
+                                           command=self.read_measurement_file_callback, width=14, )
         self.btn_measure_file.pack(fill=tk.X, padx=5, pady=5)
 
         frm_step_table = ttk.Labelframe(master=self.frm_calibration, text="Calibration Temperature Steps")
@@ -247,27 +251,34 @@ class CalApp(ttk.Window):
         self.ent_step_temp.grid(row=0, column=1, sticky="ew", padx=5, pady=5)
 
         self.btn_add_steps = ttk.Button(master=frm_step_table, text="Add Step", width=12,
-                                        command=self.add_calibration_step, state="disabled")
-        self.btn_add_steps.grid(row=1, column=0, sticky='ew', padx=5, pady=5)
+                                        command=self.add_calibration_step, state="disabled", )
+        self.btn_add_steps.grid(row=1, column=0, sticky="ew", padx=5, pady=5)
 
         self.btn_rem_steps = ttk.Button(master=frm_step_table, text="Remove Step", width=12,
-                                        command=self.remove_calibration_step)
-        self.btn_rem_steps.grid(row=1, column=1, sticky='ew', padx=5, pady=5)
+                                        command=self.remove_calibration_step, state="disabled", )
+        self.btn_rem_steps.grid(row=1, column=1, sticky="ew", padx=5, pady=5)
 
         self.btn_calc_steps = ttk.Button(master=frm_step_table, text="Recalculate",
-                                         command=self.fit_temp_steps, state="disabled")
-        self.btn_calc_steps.grid(row=2, column=0, sticky='ew', padx=5, pady=5)
+                                         command=self.fit_temp_steps, state="disabled", )
+        self.btn_calc_steps.grid(row=2, column=0, sticky="ew", padx=5, pady=5)
 
         self.btn_auto_detects = ttk.Button(master=frm_step_table, text="Auto-Detect",
-                                         command=self.auto_detect_steady_states, state="disabled")
-        self.btn_auto_detects.grid(row=2, column=1, sticky='ew', padx=5, pady=5)
+                                         command=self.auto_detect_steady_states, state="disabled", )
+        self.btn_auto_detects.grid(row=2, column=1, sticky="ew", padx=5, pady=5)
 
-        tab_heading = ["Step Temp", "CH0 Avg.", "CH1 Avg.", "CH2 Avg.", "Temp Avg.", "Start", "End"]
+        tab_heading = ["Step Temp",
+                       *[f"CH{idx} Avg." for idx in CHANNELS.diode_indices],
+                       "Temp Avg.",
+                       "Start",
+                       "End",
+                       ]
         self.t_step_sheet = Sheet(frm_step_table, startup_select=(0, 1, "rows"),
-                                  page_up_down_select_row=True)
+                                  page_up_down_select_row=True, )
 
         self.t_step_sheet[num2alpha(ColStep_StepTemp)].format(create_si_formatter("°C"))
-        self.t_step_sheet["B:D"].format(create_si_formatter("V"))
+        first_v_col = num2alpha(ColStep_TSP_Voltages.start)
+        last_v_col = num2alpha(ColStep_TSP_Voltages.stop - 1)
+        self.t_step_sheet[f"{first_v_col}:{last_v_col}"].format(create_si_formatter("V"))
         self.t_step_sheet[num2alpha(ColStep_TempAvg)].format(create_si_formatter("°C"))
 
         self.t_step_sheet.grid(row=3, column=0, columnspan=2)
@@ -283,23 +294,23 @@ class CalApp(ttk.Window):
         self.t_result_sheet = Sheet(frm_result_table, show_y_scrollbar=False, row_index_width=30)
         self.t_result_sheet.grid(row=2, rowspan=3, column=0, columnspan=2, sticky="nsew", padx=5, pady=5)
         self.t_result_sheet.insert_columns(columns=4)
-        self.t_result_sheet.insert_rows(rows=3)
+        self.t_result_sheet.insert_rows(rows=max(1, CHANNELS.diode_count - 1))
         self.t_result_sheet.enable_bindings()
-        self.t_result_sheet.sheet_data_dimensions(total_rows=4, total_columns=4)
-        self.t_result_sheet[num2alpha(ColInterp_Offset)].format(create_si_formatter("V"))
-        self.t_result_sheet[num2alpha(ColInterp_Lin)].format(create_si_formatter("V/K"))
-        self.t_result_sheet[num2alpha(ColInterp_Quad)].format(create_si_formatter("V²/K"))
+        self.t_result_sheet.sheet_data_dimensions(total_rows=CHANNELS.diode_count, total_columns=5)
+        self.t_result_sheet[num2alpha(ColInterp_Offset)].format(create_si_formatter("K"))
+        self.t_result_sheet[num2alpha(ColInterp_Lin)].format(create_si_formatter("K/V"))
+        self.t_result_sheet[num2alpha(ColInterp_Quad)].format(create_si_formatter("K/V²"))
         self.t_result_sheet[num2alpha(ColInterp_R2)].format(create_si_formatter(""))
 
         self.t_result_sheet.headers(tab_result_heading)
         self.t_result_sheet.set_all_column_widths(70)
 
         self.btn_save_result = ttk.Button(master=frm_result_table, text="Save Calibration", width=12,
-                                          command=self.save_calibration_results, state="disabled")
+                                          command=self.save_calibration_results, state="disabled", )
         self.btn_save_result.grid(row=0, column=0, columnspan=2, sticky="ew", padx=5, pady=5)
 
         self.btn_generate_report = ttk.Button(master=frm_result_table, text="Report", width=12,
-                                          command=self.save_calibration_report, state="disabled")
+                                          command=self.save_calibration_report, state="disabled", )
         self.btn_generate_report.grid(row=1, column=0, columnspan=2, sticky="ew", padx=5, pady=5)
 
         # 2nd Page: Settings
@@ -309,24 +320,32 @@ class CalApp(ttk.Window):
 
         self.frm_set_interp = ttk.Labelframe(master=self.frm_settings, text="Interpolation")
         self.frm_set_interp.pack(fill=tk.X, padx=5, pady=5)
-        ttk.Label(master=self.frm_set_interp, text='Polynomial Degrees', anchor='e', width=26).grid(row=0, column=0, padx=5, pady=5)
-        self.sb_interp_degrees = ttk.Spinbox(master=self.frm_set_interp, from_=1, to=2, textvariable=self.cfg.Settings.interpolation_degrees , width=7)
-        self.sb_interp_degrees.grid(row=0, column=1, sticky="ew", padx=5, pady=5)
+        ttk.Label(master=self.frm_set_interp, text="Fit Model", anchor="e", width=20).grid(row=0, column=0, padx=5, pady=5)
+        self.cmb_interp_mode = ttk.Combobox(master=self.frm_set_interp, values=INTERP_MODE_LABELS, state="readonly", width=20, )
+        initial_deg = int(self.cfg.Settings.interpolation_degrees.get())
+        self.cmb_interp_mode.set(DEG_TO_INTERP_MODE.get(initial_deg, INTERP_MODE_LABELS[0]))
+        self.cmb_interp_mode.grid(row=0, column=1, sticky="ew", padx=5, pady=5)
+        self.cmb_interp_mode.bind("<<ComboboxSelected>>", self._on_interp_mode_changed)
 
         self.frm_steady_state = ttk.Labelframe(master=self.frm_settings, text="Steady State Detection")
         self.frm_steady_state.pack(fill=tk.X, padx=5, pady=5)
-        ttk.Label(master=self.frm_steady_state, text='Minimum Steady Time', anchor='e', width=26).grid(row=0, column=0, padx=5, pady=5)
-        self.sb_min_steady_time = ttk.Spinbox(master=self.frm_steady_state, from_=30.0, to=1000.0, increment=0.5, textvariable=self.cfg.Steady_State_Detection.min_duration, width=7, justify='right')
+        ttk.Label(master=self.frm_steady_state, text="Minimum Steady Time", anchor="e", width=26).grid(row=0, column=0, padx=5, pady=5)
+        self.sb_min_steady_time = ttk.Spinbox(master=self.frm_steady_state,
+                                              from_=30.0, to=1000.0, increment=0.5,
+                                              textvariable=self.cfg.Steady_State_Detection.min_duration,
+                                              width=7, justify="right", )
         self.sb_min_steady_time.grid(row=0, column=1, sticky="ew", padx=5, pady=5)
         ttk.Label(master=self.frm_steady_state, text="s", anchor="w", width=3).grid(row=0, column=2, padx=2, pady=5)
 
-        ttk.Label(master=self.frm_steady_state, text='Max. Voltage P-P Deviation', anchor='e', width=26).grid(row=1, column=0, padx=5, pady=5)
-        self.sb_max_diode_pp = ttk.Spinbox(master=self.frm_steady_state, from_=0.01, to=10.0, increment=0.01, textvariable=self.cfg.Steady_State_Detection.max_pp_diode , width=7, justify='right')
+        ttk.Label(master=self.frm_steady_state, text="Max. Voltage P-P Deviation", anchor="e", width=26).grid(row=1, column=0, padx=5, pady=5)
+        self.sb_max_diode_pp = ttk.Spinbox(master=self.frm_steady_state, from_=0.01, to=10.0, increment=0.01, textvariable=self.cfg.Steady_State_Detection.max_pp_diode, width=7, justify="right", )
         self.sb_max_diode_pp.grid(row=1, column=1, sticky="ew", padx=5, pady=5)
         ttk.Label(master=self.frm_steady_state, text="mV", anchor="w", width=3).grid(row=1, column=2, padx=2, pady=5)
 
-        ttk.Label(master=self.frm_steady_state, text='Max. Temperature Deviation', anchor='e', width=26).grid(row=2, column=0, padx=5, pady=5)
-        self.sb_max_tck_pp = ttk.Spinbox(master=self.frm_steady_state, from_=0.05, to=5.0, increment=0.05, textvariable=self.cfg.Steady_State_Detection.max_pp_tck , width=7, justify='right')
+        ttk.Label(master=self.frm_steady_state, text="Max. Temperature Deviation", anchor="e", width=26).grid(row=2, column=0, padx=5, pady=5)
+        self.sb_max_tck_pp = ttk.Spinbox(master=self.frm_steady_state, from_=0.05, to=5.0, increment=0.05, 
+                                         textvariable=self.cfg.Steady_State_Detection.max_pp_tck, 
+                                         width=7, justify="right", )
         self.sb_max_tck_pp.grid(row=2, column=1, sticky="ew", padx=5, pady=5)
         ttk.Label(master=self.frm_steady_state, text="°C", anchor="w", width=3).grid(row=2, column=2, padx=2, pady=5)
 
@@ -336,7 +355,7 @@ class CalApp(ttk.Window):
         # RIGHT GUI COLUMN
         # +#+#+#+#+#+#+#+#+#+#+#+#+#+#+#+#+#
         self.frm_right = ttk.Frame(self.paned)
-        self.frm_right.pack(fill=tk.X, padx=5, pady=5)
+        self.frm_right.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
 
         self.lbl_helpbar = ttk.Label(master=self.frm_right, style="info.Inverse.TLabel", wraplength=1080)
         self.lbl_helpbar.pack(fill=tk.X, padx=5, pady=5)
@@ -348,23 +367,71 @@ class CalApp(ttk.Window):
         matplotlib.rcParams["xtick.labelsize"] = 7
         matplotlib.rcParams["ytick.labelsize"] = 7
 
-        # Plot Area
-        self.frm_plot_area = ttk.Frame(master=self.frm_right)
-        self.frm_plot_area.pack(fill=tk.BOTH, padx=5, pady=5)
+        # Plot Area with Time Series and Calibration Fit tabs
+        self.plot_tabs = ttk.Notebook(master=self.frm_right)
+        self.plot_tabs.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        self.frm_plot_area = ttk.Frame(master=self.plot_tabs)
+        self.plot_tabs.add(self.frm_plot_area, text="Time Series")
 
         self.fig = Figure(figsize=(1430 / screen_dpi, 770 / screen_dpi), dpi=96, tight_layout=True)
         self.g_plots = self.fig.subplots(2, 1)
         self.canvas = FigureCanvasTkAgg(self.fig, master=self.frm_plot_area)
-        self.canvas.get_tk_widget().pack(fill=tk.BOTH, padx=10, pady=10)
+        self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         self.canvas.draw()
 
-        # Toolbar
-        toolbar_frame = ttk.Frame(master=self.frm_right, style="secondary.TFrame")
+        toolbar_frame = ttk.Frame(master=self.frm_plot_area, style="secondary.TFrame")
         toolbar_frame.pack(fill=tk.X, padx=5, pady=5)
         self.toolbar = NavigationToolbar2Tk(self.canvas, toolbar_frame)
         self.toolbar.update()
 
+        self.frm_fit_plot_area = ttk.Frame(master=self.plot_tabs)
+        self.plot_tabs.add(self.frm_fit_plot_area, text="Calibration Fit")
+
+        self.fig_fit = Figure(figsize=(1430 / screen_dpi, 770 / screen_dpi), dpi=96, tight_layout=True)
+        self.ax_fit = self.fig_fit.add_subplot(111)
+        self.canvas_fit = FigureCanvasTkAgg(self.fig_fit, master=self.frm_fit_plot_area)
+        self.canvas_fit.get_tk_widget().pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        self.canvas_fit.draw()
+
+        fit_toolbar_frame = ttk.Frame(master=self.frm_fit_plot_area, style="secondary.TFrame")
+        fit_toolbar_frame.pack(fill=tk.X, padx=5, pady=5)
+        self.toolbar_fit = NavigationToolbar2Tk(self.canvas_fit, fit_toolbar_frame)
+        self.toolbar_fit.update()
+
         self.paned.add(self.frm_right)
+
+    def _on_interp_mode_changed(self, _event: Any = None) -> None:
+        """Synchronizes the selected fit model label with the INI degree setting.
+
+        Args:
+            _event (Any): Optional Tk virtual event payload.
+        """
+        deg = INTERP_MODE_TO_DEG.get(self.cmb_interp_mode.get(), 0)
+        self.cfg.Settings.interpolation_degrees.set(deg)
+
+    def _reset_calibration_state(self) -> None:
+        """Clears detected steady states, step table, and fit results."""
+        self.detected_static_states = []
+        self.highlight_static_state = -1
+        self.ch_fit_results = _default_tsp_channels()
+
+        self.t_step_sheet.set_sheet_data(data=[], redraw=True)
+        self.t_step_sheet.set_sheet_data_and_display_dimensions(total_rows=0)
+        self.t_step_sheet.refresh()
+
+        empty_results = [[None] * 5 for _ in range(CHANNELS.diode_count)]
+        self.t_result_sheet.set_sheet_data(data=empty_results, redraw=True)
+        self.t_result_sheet.set_sheet_data_and_display_dimensions(total_rows=CHANNELS.diode_count)
+        self.t_result_sheet.refresh()
+
+        self.btn_rem_steps.configure(state="disabled")
+        self.btn_calc_steps.configure(state="disabled")
+        self.btn_save_result.configure(state="disabled")
+        self.btn_generate_report.configure(state="disabled")
+
+        self.update_plots()
+        self.update_calibration_fit_plot()
 
     def _has_interp_data(self) -> bool:
         """Checks whether interpolated TSP and TC arrays are populated.
@@ -372,7 +439,11 @@ class CalApp(ttk.Window):
         Returns:
             bool: True when interpolated timebase, TSP, and TC data exist.
         """
-        return len(self.interp_data.time_interp) > 0 and len(self.interp_data.udiode_interp) > 0 and len(self.interp_data.tc_interp) > 0
+        return (
+            len(self.interp_data.time_interp) > 0
+            and len(self.interp_data.udiode_interp) > 0
+            and len(self.interp_data.tc_interp) > 0
+        )
 
     def update_plots(self) -> None:
         """Updates all plots with fresh data and highlighted steady state intervals."""
@@ -384,9 +455,13 @@ class CalApp(ttk.Window):
         lines = []
         ymin = 10.0
         ymax = 0.0
-        max_ch = min(MaxJUT_Channels, self.utta_data.meta_data.UseableChannels) if self.utta_data.meta_data.UseableChannels > 0 else MaxJUT_Channels
+        max_ch = (
+            min(CHANNELS.diode_count, self.utta_data.meta_data.UseableChannels)
+            if self.utta_data.meta_data.UseableChannels > 0
+            else CHANNELS.diode_count
+        )
 
-        for plot_idx in range(0, max_ch):
+        for plot_idx in range(max_ch):
             ch_tsp = f"TSP{plot_idx}"
             if ch_tsp in self.utta_data.meta_data.Channels and self._has_interp_data():
                 if self.utta_data.meta_data.Channels[ch_tsp].channel_name != "OFF":
@@ -478,6 +553,44 @@ class CalApp(ttk.Window):
 
         self.canvas.draw()
 
+    def update_calibration_fit_plot(self) -> None:
+        """Plots measured TSP step points and fitted curves against temperature."""
+        self.ax_fit.clear()
+        tbl = self.t_step_sheet.data
+        if len(tbl) < 2 or not self.ch_fit_results:
+            self.ax_fit.set_title("No calibration fit available")
+            self.ax_fit.set_xlabel("Temperature [°C]")
+            self.ax_fit.set_ylabel("Diode Voltage [V]")
+            self.ax_fit.grid(True, alpha=0.3)
+            self.canvas_fit.draw()
+            return
+
+        temp_data = np.array(self.t_step_sheet.get_column_data(ColStep_StepTemp), dtype=np.float64)
+        for ch_idx in CHANNELS.diode_indices:
+            ch_tsp = f"TSP{ch_idx}"
+            fit = self.ch_fit_results.get(ch_tsp)
+            if fit is None or fit.channel_name == "OFF":
+                continue
+
+            v_data = np.array(self.t_step_sheet.get_column_data(ColStep_TSP_Voltages.start + ch_idx), dtype=np.float64)
+            scatter = self.ax_fit.scatter(temp_data, v_data, label=f"{fit.channel_name} (data)")
+            color = scatter.get_facecolor()[0]
+
+            if fit.calibration_status.value >= TspCalStatus.CALIBRATED_RECIP.value:
+                v_grid = np.linspace(float(np.min(v_data)), float(np.max(v_data)), 200)
+                t_fit = fit.coeffs[0] + fit.coeffs[1] * v_grid + fit.coeffs[2] * (v_grid ** 2)
+                self.ax_fit.plot(t_fit, v_grid, color=color, linestyle="-", label=f"{fit.channel_name} fit (R²={fit.r2:.4f})")
+            else:
+                t_grid = np.linspace(float(np.min(temp_data)), float(np.max(temp_data)), 200)
+                v_fit = fit.coeffs[0] + fit.coeffs[1] * t_grid + fit.coeffs[2] * (t_grid ** 2)
+                self.ax_fit.plot(t_grid, v_fit, color=color, linestyle="-", label=f"{fit.channel_name} fit (R²={fit.r2:.4f})")
+
+        self.ax_fit.set_xlabel("Temperature [°C]")
+        self.ax_fit.set_ylabel("Diode Voltage [V]")
+        self.ax_fit.grid(True, alpha=0.3)
+        self.ax_fit.legend(loc="best")
+        self.canvas_fit.draw()
+
     def save_calibration_report(self) -> None:
         """Exports an HTML calibration report from current sheet and fit results."""
         report_file_name = fd.asksaveasfilename(
@@ -511,7 +624,7 @@ class CalApp(ttk.Window):
             cal_data["Step_Table_Header"] = self.t_step_sheet.headers()
             create_calibration_report(self.utta_data, report_file_name, self, cal_data)
         else:
-            self.lbl_helpbar.configure(text="File: " + self.meas_file_path + " was not imported.", style="warning.Inverse.TLabel", )
+            self.lbl_helpbar.configure(text="File: " + self.meas_file_path + " was not imported.", style="warning.Inverse.TLabel")
 
     def save_calibration_results(self) -> None:
         """Saves calibration results to an existing *.ucf calibration file."""
@@ -523,28 +636,26 @@ class CalApp(ttk.Window):
         if len(cal_file_name) > 0:
             tsp_cal_value: dict[str, TspSensorCalibration] = {}
 
-            for tsp_name in self.ch_fit_results.keys():
-                tsp = self.ch_fit_results[tsp_name]
-                print(f"TSP Name: {tsp_name}, DC Name: {tsp.channel_name}")
+            for tsp_name, tsp in self.ch_fit_results.items():
                 if tsp.channel_name != "OFF":
-                    if tsp.r2 < 0.98:
-                        msg_box = messagebox.askquestion(
-                            "Low confidence results",
-                            f"The R² of channel '{tsp.channel_name}'only {np.min(tsp.r2):.3f}"
-                            + ", this seems to low to provide a good calibration.\n"
-                            + "Do you wish to continue anyway?",
-                            icon="warning",
-                        )
+                    issues = validate_tsp_fit(tsp)
+                    if issues:
+                        msg_box = messagebox.askquestion("Fit validation warning",
+                                                         f"Channel '{tsp.channel_name}' has validation issues:\n"
+                                                         + ", ".join(issues) + "\nDo you wish to continue anyway?", icon="warning", )
                         if msg_box != "yes":
                             continue
 
-                    tsp_cal_value[f"$CHAN_{tsp.channel_name}"] = tsp
+                    tsp_to_save = append_low_r2_note(tsp)
+                    self.ch_fit_results[tsp_name] = tsp_to_save
+                    tsp_cal_value[tsp_to_save.channel_name] = tsp_to_save
 
             cal_files.write_tsp_cal_to_file(cal_file_name, tsp_cal_value)
-            self.lbl_helpbar.configure(text="Successfully saved calibration of channel to file: " + data_file_no_ext,
-                                        style='success.Inverse.TLabel')     
+            self.lbl_helpbar.configure(text="Successfully saved calibration of channel to file: " 
+                                       + data_file_no_ext, style="success.Inverse.TLabel", )
         else:
-            self.lbl_helpbar.configure(text="File: " + self.meas_file_path + " was not imported.", style='warning.Inverse.TLabel')
+            self.lbl_helpbar.configure(text="File: " + self.meas_file_path 
+                                       + " was not imported.", style="warning.Inverse.TLabel", )
 
     def read_measurement_file_callback(self) -> None:
         """Loads a calibration measurement file, interpolates channels, and finds steady states."""
@@ -552,26 +663,27 @@ class CalApp(ttk.Window):
                                    (("uTTA Measurement Files", "*.umf"), ("Text-Files", "*.txt"), ("All files", "*.*")), )
         if len(measfilename) > 0:
             self.meas_file_path, self.meas_file_name, self.meas_file_dirname = split_file_path(measfilename)
+            self.utta_data = UttaZthProcessing()
+            self.interp_data = TspCalibrationInterpData()
+            self._reset_calibration_state()
             self.utta_data.import_data(measfilename)
-
-            self.detected_static_states = []
-            self.highlight_static_state = -1
 
             if self.utta_data.meta_data.FlagTSPCalibrationFile and self.utta_data.meta_data.FlagImportSucessful:
                 self.interp_data = self.utta_data.interpolate_to_common_timebase()
                 self.auto_detect_steady_states()
 
-                self.btn_add_steps.configure(state='normal')
-                self.btn_auto_detects.configure(state='normal')
-                self.lbl_helpbar.configure(text=f"File: {self.meas_file_path} was successfully imported.\nNow click on the magnifying glass below the plot and select "+
-                                           "the first horizontal section in the upper plot.",
-                                           style='info.Inverse.TLabel')
-                
+                self.btn_add_steps.configure(state="normal")
+                self.btn_auto_detects.configure(state="normal")
+                self.lbl_helpbar.configure(text=f"File: {self.meas_file_path} was successfully imported.\n"
+                                           + "Now click on the magnifying glass below the plot and select "
+                                           + "the first horizontal section in the upper plot.",
+                                           style="info.Inverse.TLabel", )
             else:
-                self.lbl_helpbar.configure(text=f"Seems like : {self.meas_file_path} is not a calibration measurement. Therefore the measurement was not imported.",
-                                           style='warning.Inverse.TLabel')
-                self.btn_add_steps.configure(state='disabled')
-                self.btn_auto_detects.configure(state='disabled')
+                self.lbl_helpbar.configure(text=f"Seems like : {self.meas_file_path} is not a calibration measurement. "
+                                           +"Therefore the measurement was not imported.",
+                                           style="warning.Inverse.TLabel", )
+                self.btn_add_steps.configure(state="disabled")
+                self.btn_auto_detects.configure(state="disabled")
         else:
             self.lbl_helpbar.configure(text=f"File: {self.meas_file_path} was not imported.", style="danger.Inverse.TLabel")
 
@@ -613,7 +725,7 @@ class CalApp(ttk.Window):
             tbl = self.t_step_sheet.data
             if len(tbl) >= 2:  # above two selected points the interpolation calculation ca begin
                 self.lbl_helpbar.configure(text="Repeat the selection process with the next temperature step, "
-                                                + "or press 'Save Calibration' to complete the process.")
+                                           + "or press 'Save Calibration' to complete the process.")
             else:
                 self.lbl_helpbar.configure(text="Repeat the selection process with the next temperature step")
 
@@ -627,10 +739,14 @@ class CalApp(ttk.Window):
         """
         self.t_step_sheet.insert_row(idx=0)
         self.t_step_sheet[f"{num2alpha(ColStep_StepTemp)}1"].data = float(temp_step)
-        self.t_step_sheet["B1"].data = np.mean(self.interp_data.udiode_interp[0, starttime:endtime])
-        self.t_step_sheet["C1"].data = np.mean(self.interp_data.udiode_interp[1, starttime:endtime])
-        self.t_step_sheet["D1"].data = np.mean(self.interp_data.udiode_interp[2, starttime:endtime])
-        self.t_step_sheet[f"{num2alpha(ColStep_TempAvg)}1"].data = np.mean(self.interp_data.tc_interp[0, starttime:endtime])
+        for ch_idx in CHANNELS.diode_indices:
+            col_letter = num2alpha(ColStep_TSP_Voltages.start + ch_idx)
+            self.t_step_sheet[f"{col_letter}1"].data = float(
+                np.mean(self.interp_data.udiode_interp[ch_idx, starttime:endtime])
+            )
+        self.t_step_sheet[f"{num2alpha(ColStep_TempAvg)}1"].data = float(
+            np.mean(self.interp_data.tc_interp[0, starttime:endtime])
+        )
         self.t_step_sheet[f"{num2alpha(ColStep_StableStart)}1"].data = starttime
         self.t_step_sheet[f"{num2alpha(ColStep_StableEnd)}1"].data = endtime
 
@@ -650,7 +766,6 @@ class CalApp(ttk.Window):
         current_end = sorted_data[0][ColStep_StableEnd]
         current_value_sum = sorted_data[0][ColStep_StepTemp : ColStep_TempAvg + 1]
         current_count = 1
-
         merged = []
 
         for i in range(1, len(sorted_data)):
@@ -671,7 +786,6 @@ class CalApp(ttk.Window):
                 mean_value = [x / current_count for x in current_value_sum]
                 mean_value.extend([current_start, current_end])
                 merged.append(mean_value)
-                
                 # Get the next intervall as basis for the next step
                 current_start = next_start
                 current_end = next_end
@@ -694,7 +808,6 @@ class CalApp(ttk.Window):
         tbl = self.t_step_sheet
         for box in tbl.get_all_selection_boxes():
             row_number = tbl.datarn(box.from_r)  # type: ignore
-        print(f"Delete Row number: {row_number}")
         if row_number is not None:
             tbl.delete_row(row_number)
         self.update_plots()
@@ -707,50 +820,64 @@ class CalApp(ttk.Window):
         """
         content = event["selected"]
         self.highlight_static_state = content.row
-        # print(f"Cell Selected in row {self.highlight_static_state}")
         self.update_plots()
 
     def fit_temp_steps(self) -> None:
         """Calculates polynomial calibration fits for each TSP channel."""
-        self.update_plots()
         tbl = self.t_step_sheet.data
-        if len(tbl) >= 2:   # above two selected points the interpolation calculation ca begin
+        if len(tbl) < 2:   # above two selected points the interpolation calculation ca begin
+            return
 
-            self.ch_fit_results.clear()
+        self.ch_fit_results.clear()
+        warnings_all: list[str] = []
+        selection_summary: list[str] = []
+        interp_degree = int(self.cfg.Settings.interpolation_degrees.get())
 
-            for ch_idx in range(0, MaxJUT_Channels):
-                ch_tsp = f"TSP{ch_idx}"
-                temp_data = np.array(self.t_step_sheet.get_column_data(ColStep_StepTemp), dtype=np.float32)
-                voltage_data = np.array(self.t_step_sheet.get_column_data(ch_idx + 1), dtype=np.float32)
-                interp_degree = self.cfg.Settings.interpolation_degrees.get()
+        for ch_idx in CHANNELS.diode_indices:
+            ch_tsp = f"TSP{ch_idx}"
+            temp_data = np.array(self.t_step_sheet.get_column_data(ColStep_StepTemp), dtype=np.float32)
+            voltage_data = np.array(
+                self.t_step_sheet.get_column_data(ColStep_TSP_Voltages.start + ch_idx),
+                dtype=np.float32,
+            )
 
-                fit = TspSensorCalibration.from_measurement_arrays(
-                    channel_name=self.utta_data.meta_data.Channels[ch_tsp].channel_name,
-                    temperature=temp_data,
-                    voltage=voltage_data,
-                    reciprocal=True,
-                    poly_degree=interp_degree,
-                    sense_current_ma=self.utta_data.meta_data.Isense * 1000,
-                    calibration_date=self.utta_data.meta_data.Measurement["StartDate"],
-                )
+            selection = select_best_tsp_fit(
+                channel_name=self.utta_data.meta_data.Channels[ch_tsp].channel_name,
+                temperature=temp_data,
+                voltage=voltage_data,
+                sense_current_ma=self.utta_data.meta_data.Isense * 1000,
+                calibration_date=self.utta_data.meta_data.Measurement["StartDate"],
+                requested_degree=interp_degree,
+            )
+            fit = append_selection_note(selection.calibration, selection.selection_note)
 
-                print(fit)
-                self.ch_fit_results[ch_tsp] = fit
+            self.ch_fit_results[ch_tsp] = fit
+            if fit.channel_name != "OFF":
+                selection_summary.append(f"{fit.channel_name}: {selection.selection_note}")
+                if selection.warnings:
+                    warnings_all.append(f"{fit.channel_name}: {', '.join(selection.warnings)}")
 
-                if ch_idx < MaxJUT_Channels:
-                    self.t_result_sheet.set_cell_data(
-                        r=ch_idx,
-                        c=ColInterp_ChName,
-                        value=self.utta_data.meta_data.Channels[ch_tsp].channel_name,
-                    )
+            self.t_result_sheet.set_cell_data(r=ch_idx, c=ColInterp_ChName, value=fit.channel_name)
+            self.t_result_sheet.set_cell_data(r=ch_idx, c=ColInterp_Offset, value=fit.coeffs[0])
+            self.t_result_sheet.set_cell_data(r=ch_idx, c=ColInterp_Lin, value=fit.coeffs[1])
+            self.t_result_sheet.set_cell_data(r=ch_idx, c=ColInterp_Quad, value=fit.coeffs[2])
+            self.t_result_sheet.set_cell_data(r=ch_idx, c=ColInterp_R2, value=fit.r2)
 
-                self.t_result_sheet.set_cell_data(r=ch_idx, c=ColInterp_Offset, value=fit.coeffs[0])
-                self.t_result_sheet.set_cell_data(r=ch_idx, c=ColInterp_Lin, value=fit.coeffs[1])
-                self.t_result_sheet.set_cell_data(r=ch_idx, c=ColInterp_Quad, value=fit.coeffs[2])
-                self.t_result_sheet.set_cell_data(r=ch_idx, c=ColInterp_R2, value=fit.r2)
+        self.update_calibration_fit_plot()
+        self.btn_save_result.configure(state="normal")
+        self.btn_generate_report.configure(state="normal")
 
-            self.btn_save_result.configure(state="normal")
-            self.btn_generate_report.configure(state="normal")
+        summary_text = " | ".join(selection_summary)
+        if warnings_all:
+            self.lbl_helpbar.configure(
+                text=f"Fit: {summary_text} || Warnings: {' | '.join(warnings_all)}",
+                style="warning.Inverse.TLabel",
+            )
+        else:
+            self.lbl_helpbar.configure(
+                text=f"Calibration fits calculated and validated. {summary_text}",
+                style="success.Inverse.TLabel",
+            )
 
     def on_closing(self) -> None:
         """Persists GUI settings and closes the window."""
