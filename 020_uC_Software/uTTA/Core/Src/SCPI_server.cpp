@@ -49,6 +49,7 @@ void Init_SCPI_server(void){
 		my_instrument.RegisterCommand(":DUT", &SetDUT);
 		my_instrument.RegisterCommand(":CHDESCription", &SetChannelDescription);
 		my_instrument.RegisterCommand(":SET", &Set_AnalogValues);
+		my_instrument.RegisterCommand(":NOTE", &SetMeasurementNote);
 	my_instrument.SetCommandTreeBase("SYSTem:");
 		my_instrument.RegisterCommand(":MODE", &SetMode);
 		my_instrument.RegisterCommand(":RATE", &SetTestSampleRate);
@@ -576,6 +577,93 @@ void SetChannelDescription(SCPI_C commands, SCPI_P parameters, USART_TypeDef *hu
 	}
 }
 
+
+
+/**
+ * @brief Set or clear the measurement description stored in volatile memory.
+ *
+ * This command configures up to four independent, numbered note lines that
+ * can be copied to the header of the next measurement file. The caller must
+ * send the notes before starting a measurement. The callback only updates
+ * RAM; writing the notes to the UMF header must be handled by the measurement
+ * file creation routine.
+ *
+ * Supported SCPI syntax:
+ *   MEASure:NOTE <index>,<text>  Store one line (index 0 through 3).
+ *   MEASure:NOTE 0,-           Clear ALL four lines (not just line 0).
+ *
+ * Examples:
+ *   MEAS:NOTE 0,Power cycle at 25 C       -> OK NOTE 0
+ *   MEAS:NOTE 1,Second line of explanation -> OK NOTE 1
+ *   MEAS:NOTE 0,-                         -> OK NOTE CLEAR
+ *
+ * Maximum text length is 64 printable ASCII bytes per line. A comma splits
+ * parameters and a semicolon splits SCPI commands in the current parser, so
+ * neither belongs in the text. Quotes do not change these parser rules.
+ * The '-' token is reserved as the clear operation; it cannot be stored as
+ * the entire note. Empty or missing text is not accepted as a set operation.
+ *
+ * The operation is rejected unless the measurement state is Idle; this
+ * prevents accidental changes while a measurement file is being recorded.
+ * An invalid command leaves the previously stored notes unchanged.
+ *
+ * @param commands Parsed command tokens (unused by this handler).
+ * @param parameters Two comma-separated tokens: index and text.
+ * @param huart UART interface pointer (unused; replies use UART_printf).
+ * @return void A success reply starts with 'OK NOTE'; errors are reported through the firmware's ErrorResponse mechanism.
+ */
+void SetMeasurementNote(SCPI_C commands, SCPI_P parameters, USART_TypeDef* huart) {
+    (void)commands;
+    (void)huart;
+
+    if (FlagMeasurementState != Meas_State_Idle) {
+        ErrorResponse(ERRC_ACCESS_ERROR, ERST_MEAS_RUNNING + FlagMeasurementState);
+        return;
+    }
+
+    if (parameters.Size() != 2) {
+        ErrorResponse(ERRC_COMMAND_ERROR, ERST_TOO_FEW_PARAM);
+        return;
+    }
+
+    const char* index_text = parameters[0];
+    char* end_pointer = nullptr;
+    const long index = strtol(index_text, &end_pointer, 10);
+    if (index_text[0] == '\0' || *end_pointer != '\0' || index < 0 || index >= static_cast<long>(MEAS_NOTE_LINES)) {
+        ErrorResponse(ERRC_COMMAND_ERROR, ERST_PARAM_OUT_OF_RANGE);
+        return;
+    }
+
+    const char* text = parameters[1];
+    if (index == 0 && strcmp(text, "-") == 0) {
+        // Clearing one slot would leave old notes in later slots. Clear all.
+        memset(MeasurementNote, 0, sizeof(MeasurementNote));
+        UART_printf("OK NOTE CLEAR\n");
+        return;
+    }
+
+    const size_t length = strlen(text);
+    if (length == 0 || (length == 1 && text[0] == '-')) {
+        ErrorResponse(ERRC_COMMAND_ERROR, ERST_PARAM_OUT_OF_RANGE);
+        return;
+    }
+    if (length > MEAS_NOTE_LINE_LENGTH) {
+        ErrorResponse(ERRC_COMMAND_ERROR, ERST_PARAM_TOO_LONG);
+        return;
+    }
+
+    for (size_t i = 0; i < length; ++i) {
+        const unsigned char value = static_cast<unsigned char>(text[i]);
+        if (value < 32 || value > 126 || value == ',' || value == ';') {
+            ErrorResponse(ERRC_COMMAND_ERROR, ERST_PARAM_OUT_OF_RANGE);
+            return;
+        }
+    }
+
+    memcpy(MeasurementNote[index], text, length);
+    MeasurementNote[index][length] = '\0';
+    UART_printf("OK NOTE %ld\n", index);
+}
 
 /**
   * @brief Sets the analog values to the analog frontend
