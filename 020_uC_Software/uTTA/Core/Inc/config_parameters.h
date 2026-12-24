@@ -43,10 +43,13 @@
 
 
 #define UTTA_SW_VERSION "2.6"
-#define UMF_FILEVERSION "3.5"
+#define UMF_FILEVERSION "3.6"
 
 #define CHANNEL_NAME_MAX_LENGTH 31								// Max Length of the channel Name
 #define MAX_DUT_NAME_LENGTH 50 + 5 		// Max length of the Dut name + 4 characters for file extension (.umf)
+
+#define MEAS_NOTE_LINES       4			// Maximum number of lines of the measurement note
+#define MEAS_NOTE_LINE_LENGTH 64		// Maximum number of characters per line of the note
 
 // Handle Definition for Flash-SPI and UART
 #define SD_SPI_HANDLE 		SPI3
@@ -214,6 +217,8 @@ extern DeviceModes_t OperatingMode;
 extern CH_Def Channels[4];
 
 extern char DUT_Name[MAX_DUT_NAME_LENGTH];
+
+extern char MeasurementNote[MEAS_NOTE_LINES][MEAS_NOTE_LINE_LENGTH+1];
 
 extern volatile MeasurementStates_t FlagMeasurementState;
 
