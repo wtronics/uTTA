@@ -51,6 +51,7 @@ void GetTiming(SCPI_C commands, SCPI_P parameters, USART_TypeDef *huart);			//
 void SetMeasure(SCPI_C commands, SCPI_P parameters, USART_TypeDef *huart);			// Start and Stop the measurement
 void SetMode(SCPI_C commands, SCPI_P parameters, USART_TypeDef *huart);
 void SetChannelDescription(SCPI_C commands, SCPI_P parameters, USART_TypeDef *huart);
+void SetMeasurementNote(SCPI_C commands, SCPI_P parameters, USART_TypeDef* huart);
 void Set_AnalogValues(SCPI_C commands, SCPI_P parameters, USART_TypeDef *huart);
 void SetTestSampleRate(SCPI_C commands, SCPI_P parameters, USART_TypeDef *huart);
 void SetDUT(SCPI_C commands, SCPI_P parameters, USART_TypeDef *huart);
