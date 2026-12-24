@@ -58,6 +58,8 @@ CH_Def Channels[4] = { 	{"Driver"  , 0, -2600, 0},
 						{"Monitor2", 0, -2600, 0},
 						{"Spare"   , 0, -2600, 0}};
 
+char MeasurementNote[MEAS_NOTE_LINES][MEAS_NOTE_LINE_LENGTH+1] = {};
+
 
 char TxBuffer[TX_BFR_SIZE];
 extern char RxBuffer_Stat[RX_BFR_SIZE];
