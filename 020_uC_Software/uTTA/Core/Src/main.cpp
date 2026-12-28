@@ -57,10 +57,12 @@ volatile MeasurementStates_t FlagMeasurementState = Meas_State_Idle;
 DeviceModes_t OperatingMode = Mode_Normal;
 char DUT_Name[MAX_DUT_NAME_LENGTH] = {"DUT.umf"};
 
-CH_Def Channels[4] = { 	{"Driver"  , 0, -2600, 0},
+CH_Def Channels[4] = {
+    {"Driver",   0, -2600, 0},
 						{"Monitor1", 0, -2600, 0},
 						{"Monitor2", 0, -2600, 0},
-						{"Spare"   , 0, -2600, 0}};
+    {"Spare",    0, -2600, 0}
+};
 
 char MeasurementNote[MEAS_NOTE_LINES][MEAS_NOTE_LINE_LENGTH + 1] = {};
 
@@ -71,6 +73,11 @@ extern uint8_t RxBuffer_DMA[RX_BFR_SIZE];
 //SCPI Function Prototypes
 extern SCPI_Parser my_instrument;
 
+static inline void SyncPGAForBlock(uint32_t block_counter, uint8_t pga_val)
+{
+  uint8_t slot = (uint8_t)(block_counter % ADC_BFR_BLOCKS);
+  ADC_PGA_Setting[slot] = pga_val;
+}
 
 /**************************************************************************/
 /*!
@@ -173,6 +180,7 @@ int main(void)
 			  FileUpload_SerialToFile(message);
 		  }
 	  }
+
 	  DoMeasurement();
 
 	  if (GetTick() > LastTempMeasure){		// Measurement is running
@@ -223,6 +231,7 @@ void DoMeasurement(void)
 	static uint8_t ADC_BufferReadBlock;
 	static int32_t Log_WrittenBlocks;
 	static uint32_t NextOutput;
+	static bool TempLoggingEnabled = false;
 	union ADC_conv adc_val;
 	int16_t ADC_BFR_idx;
 	bool PrintLastADC = false;
@@ -289,36 +298,38 @@ void DoMeasurement(void)
 		break;
 
 	case Meas_State_InitMeasFile:
-		Meas_StartTime = GetTick();
+			Meas_StartTime = GetTick();
+			TempLoggingEnabled = false;
 
-		LFS_ret = lfs_file_open(&littlefs, &file, DUT_Name, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC);
-		EvalLFSError(LFS_ret);
-		if (LFS_ret < 0){
-			ErrorResponse(ERRC_FILE_SYSTEM, (uint8_t)(-LFS_ret));
-			FlagMeasurementState = Meas_State_Idle;
+			LFS_ret = lfs_file_open(&littlefs, &file, DUT_Name, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC);
+			EvalLFSError(LFS_ret);
+			if (LFS_ret < 0){
+				ErrorResponse(ERRC_FILE_SYSTEM, (uint8_t)(-LFS_ret));
+				FlagMeasurementState = Meas_State_Idle;
+				break;
+			}
+
+			WriteFileHeaderToFile(&littlefs, &file);
+
+			MeasurementStartTime = GetTick();
+			MeasurementNextStepTime = MeasurementStartTime + SamplingTiming.PreHeatingTime;
+			NextOutput = MeasurementStartTime + MEASURE_DATA_UPDATE_TIME;
+
+			Setup_TIM1(TIM_Mode_Normal);
+
+			SamplingTiming.SetMultiplier = SamplingTiming.MaxTimeMultiplier;
+			SamplingTiming.SetSampleTime = (SamplingTiming.FastSampleTime << SamplingTiming.SetMultiplier);
+			CalcADCSamplingSettings(SamplingTiming.SetSampleTime);
+
+			Init_ADC_DMA(ADC1_DIODE1_PGA_IN_AI_CH, ADC2_DIODE2_IN_AI_CH,
+						ADC3_DIODE2_IN_AI_CH, ADC4_CURRENT_IN_AI_CH,
+						(uint32_t)&ADC_Buffer12, (uint32_t)&ADC_Buffer34);
+
+			TempLoggingEnabled = true;
+			ENABLE_TIMER;
+
+			FlagMeasurementState = Meas_State_Preheating;
 			break;
-		}
-
-		WriteFileHeaderToFile(&littlefs, &file);
-
-		MeasurementStartTime = GetTick();	// Calculate the time when the next Measurement step shall be started
-		MeasurementNextStepTime = MeasurementStartTime + SamplingTiming.PreHeatingTime;
-		NextOutput = MeasurementStartTime + MEASURE_DATA_UPDATE_TIME;
-
-		Setup_TIM1(TIM_Mode_Normal);
-
-		SamplingTiming.SetMultiplier = SamplingTiming.MaxTimeMultiplier;
-		SamplingTiming.SetSampleTime = (SamplingTiming.FastSampleTime << SamplingTiming.SetMultiplier);
-		CalcADCSamplingSettings(SamplingTiming.SetSampleTime);
-
-		Init_ADC_DMA(ADC1_DIODE1_PGA_IN_AI_CH, ADC2_DIODE2_IN_AI_CH,
-					ADC3_DIODE2_IN_AI_CH, ADC4_CURRENT_IN_AI_CH,
-					(uint32_t)&ADC_Buffer12, (uint32_t)&ADC_Buffer34);
-
-		ENABLE_TIMER;
-
-		FlagMeasurementState = Meas_State_Preheating;	// Set the step for the StateMachine to the next step
-		break;
 
 	case Meas_State_Preheating:
 		if (GetTick() < MeasurementNextStepTime) break;
@@ -363,6 +374,7 @@ void DoMeasurement(void)
 		break;
 		
 	case Meas_State_Deinit:					// cooling time is over, stop the whole system
+		TempLoggingEnabled = false;
 		DISABLE_TIMER;												// Disable the timer, to stop the ADC
 		Deinit_ADC();
 		LL_GPIO_ResetOutputPin(PWSTG_EN_DO_GPIO_Port, PWSTG_EN_DO_Pin);		// Disable the powerstage to shut down the heating current
@@ -370,12 +382,24 @@ void DoMeasurement(void)
 		FlagMeasurementState = Meas_State_CloseLog;					// Tell the logging routine to write all data including the last block
 		/* fall through */
 	case Meas_State_CloseLog:
-		// Write the rest of the buffer
-		do{
-			ADC_BufferReadBlock = Log_WrittenBlocks % ADC_BFR_BLOCKS;
-			WriteBlockToFile(ADC_BufferReadBlock, Log_WrittenBlocks);
+		TempLoggingEnabled = false;
+
+		// Drain remaining ADC blocks up to ADC_TotalBlocks with a bounded retry guard
+		while (Log_WrittenBlocks < ADC_TotalBlocks){
+			ADC_BufferReadBlock = (uint8_t)(Log_WrittenBlocks % ADC_BFR_BLOCKS);
+			uint32_t retry = 0U;
+			while (!WriteBlockToFile(ADC_BufferReadBlock, Log_WrittenBlocks)){
+				retry++;
+				if (retry > 100000U){
+					GlobalWriteErrorFlag = 1;
+					break;
+				}
+			}
+			if (GlobalWriteErrorFlag != 0){
+				break;
+			}
 			Log_WrittenBlocks++;
-		}while (Log_WrittenBlocks <= ADC_TotalBlocks);
+		}
 
 		WriteFileFooterToFile(&littlefs, &file, ADC_CoolingStartBlock, ADC_TotalBlocks);
 		LFS_ret = lfs_file_sync(&littlefs, &file);
@@ -480,13 +504,14 @@ void DoMeasurement(void)
 		}
 
 		if (GetTick() > NextOutput){		// Measurement is running
-			if(OperatingMode == Mode_Normal){
+			if (TempLoggingEnabled && (OperatingMode == Mode_Normal) &&
+				(FlagMeasurementState < Meas_State_Deinit)){
 				WriteTemperaturesToFile();
 			}
 
 			if ((GetTick() - NextOutput) < MEASURE_DATA_UPDATE_TIME){
 				NextOutput += MEASURE_DATA_UPDATE_TIME;
-			}else{	// catch up with the timer
+			}else{
 				NextOutput = GetTick() + MEASURE_DATA_UPDATE_TIME;
 			}
 			Meas_RunTime = GetTick() - Meas_StartTime;
