@@ -38,7 +38,7 @@ import textwrap
 import threading
 import time
 from datetime import datetime
-from typing import Any
+from typing import Any, IO
 
 import serial
 import serial.tools.list_ports
@@ -46,7 +46,6 @@ import serial.tools.list_ports
 import driver.scpi_constants as scpi_consts
 from in_out.cal_files import read_calfile2dict
 from core.models import AdcChannelCalibration, TspSensorCalibration, MeasurementSample, RawMeasurementSample, ChannelConfig
-
 
 
 def list_serial_ports(pid: str | None = None, vid: str | None = None, name: str | None = None) -> list[dict[str, Any]]:
@@ -91,6 +90,8 @@ def list_serial_ports(pid: str | None = None, vid: str | None = None, name: str 
 class uTTA_Serial_Communication:
     """Manages serial port communication stack for the uTTA measurement device."""
 
+    MAX_RX_CHUNK_SIZE = 65536
+
     def __init__(self, port: str, baudrate: int = 250000):
         """Initializes the serial communication connection and spawns reader threads.
 
@@ -98,7 +99,7 @@ class uTTA_Serial_Communication:
             port (str): Serial port descriptor string (e.g., 'COM3').
             baudrate (int): Baud rate for communication.
         """
-        self.ser = serial.Serial(port, baudrate, timeout=1)
+        self.ser = serial.Serial(port, baudrate, timeout=1, write_timeout=2)
         self.running = True
         self.send_termination = "\n"
         self.device_id = None
@@ -111,7 +112,11 @@ class uTTA_Serial_Communication:
         self._response_qualifier: str | None = None
         self._multiline_response: bool = False
         self._multiline_buffer: list[str] = []
+        self._stream_file: IO[str] | None = None
+        self._stream_skip_first_line: bool = False
+        self._stream_header_skipped: bool = False
         self._rx_buffer = bytearray()
+        self._last_raw_sample: RawMeasurementSample | None = None
         self.line_count = 0
         self._measurement_running = scpi_consts.MeasureAction.STOP
 
@@ -121,13 +126,13 @@ class uTTA_Serial_Communication:
         # Queue for incoming asynchronous measurement data streams.
         self.meas_data_queue: queue.Queue[str] = queue.Queue()
 
+        # Queue for bidirectional TX/RX serial monitor events.
         self.monitor_queue: queue.Queue[tuple[str, str]] = queue.Queue()
 
-        # internal shadow copy of the device calibration
+        # Internal shadow copy of the device calibration.
         self.system_calibration: dict[str, AdcChannelCalibration] = {}
         self.v_offs0: float = 0.0
         self.v_offs1: float = 0.0
-
 
         print(f"Device Name: {self.ser.name}")
 
@@ -146,6 +151,17 @@ class uTTA_Serial_Communication:
         """
         with self._state_lock:
             return self._measurement_running
+
+    @property
+    def last_raw_sample(self) -> RawMeasurementSample | None:
+        """Returns the most recently parsed raw measurement sample.
+
+        Returns:
+            RawMeasurementSample | None: Latest raw sample or None if unavailable.
+        """
+        with self._state_lock:
+            return self._last_raw_sample
+
 
     @measurement_running.setter
     def measurement_running(self, value: scpi_consts.MeasureAction) -> None:
@@ -176,11 +192,22 @@ class uTTA_Serial_Communication:
                 except queue.Empty:
                     break
 
+    def _reset_rx_state_unlocked(self) -> None:
+        """Resets response matching and streaming state; caller must hold _state_lock."""
+        self._response_qualifier = None
+        self._multiline_response = False
+        self._multiline_buffer.clear()
+        self._stream_file = None
+        self._stream_skip_first_line = False
+        self._stream_header_skipped = False
+        self.line_count = 0
+
     def _reader_loop(self) -> None:
         """Serial communication reader loop.
 
-        Cyclically reads available bytes from the serial port, splits them into
-        lines, and dispatches them to response_queue or meas_data_queue.
+        Cyclically reads available bytes from the serial port in large chunks,
+        splits them into lines without copying the full buffer per line, and
+        dispatches them to response_queue, meas_data_queue, or a stream file.
         """
         while True:
             with self._state_lock:
@@ -191,7 +218,8 @@ class uTTA_Serial_Communication:
             try:
                 with self._io_lock:
                     if self.ser.is_open and self.ser.in_waiting > 0:
-                        chunk = self.ser.read(self.ser.in_waiting)
+                        read_len = min(self.ser.in_waiting, self.MAX_RX_CHUNK_SIZE)
+                        chunk = self.ser.read(read_len)
             except (serial.SerialException, OSError):
                 with self._state_lock:
                     if not self.running:
@@ -200,17 +228,34 @@ class uTTA_Serial_Communication:
                 continue
 
             if not chunk:
-                # Sleep briefly to mitigate CPU usage; 5 ms corresponds to ~113 bytes at 250 kbaud.
+                # If bytes sit in _rx_buffer without a trailing newline during a command, check them.
+                if self._rx_buffer:
+                    with self._state_lock:
+                        qualifier = self._response_qualifier
+                    if qualifier is not None:
+                        pending = self._rx_buffer.decode("utf-8", errors="replace").strip()
+                        if qualifier.lower() in pending.lower():
+                            self._rx_buffer.clear()
+                            self._handle_rx_line(pending)
                 time.sleep(0.005)
                 continue
 
+
             self._rx_buffer.extend(chunk)
 
-            while b"\n" in self._rx_buffer:
-                raw_line, _, rest = self._rx_buffer.partition(b"\n")
-                self._rx_buffer = bytearray(rest)
+            # Parse all complete lines using an index offset to avoid O(N^2) buffer copies.
+            start = 0
+            while True:
+                nl_pos = self._rx_buffer.find(b"\n", start)
+                if nl_pos == -1:
+                    break
+                raw_line = self._rx_buffer[start:nl_pos]
+                start = nl_pos + 1
                 last_line = raw_line.decode("utf-8", errors="replace").strip()
                 self._handle_rx_line(last_line)
+
+            if start > 0:
+                del self._rx_buffer[:start]
 
     def _handle_rx_line(self, last_line: str) -> None:
         """Classifies and queues a single received line under state lock.
@@ -221,50 +266,73 @@ class uTTA_Serial_Communication:
         with self._state_lock:
             qualifier = self._response_qualifier
             multiline = self._multiline_response
+            stream_file = self._stream_file
 
-            if multiline:
-                self._multiline_buffer.append(last_line)
-                self.line_count = len(self._multiline_buffer)
-                payload = "\n".join(self._multiline_buffer)
-            else:
-                payload = last_line
-
-            if qualifier is not None and qualifier in last_line:
+            if qualifier is not None and qualifier.lower() in last_line.lower():
                 # Standard command confirmation or expected qualifier received.
-                print(f"Received: \033[95m {payload} \033[0m")
-                self.monitor_queue.put(("RX", payload))
-                self.response_queue.put(payload)
-                self._response_qualifier = None
-                self._multiline_response = False
-                self._multiline_buffer.clear()
-                self.line_count = 0
+                if stream_file is not None:
+                    # Streaming mode: footer line completes the file without joining in RAM.
+                    print(f"Received (stream EOF): \033[95m {last_line} \033[0m")
+                    self.monitor_queue.put(("RX", last_line))
+                    self.response_queue.put(last_line)
+                elif multiline:
+                    self._multiline_buffer.append(last_line)
+                    self.line_count = len(self._multiline_buffer)
+                    # Join once at completion instead of on every line (avoids O(N^2) overhead).
+                    payload = "\n".join(self._multiline_buffer)
+                    print(f"Received (multiline, {self.line_count} lines)")
+                    self.monitor_queue.put(("RX", f"<multiline {self.line_count} lines, EOF: {last_line}>"))
+                    self.response_queue.put(payload)
+                else:
+                    print(f"Received: \033[95m {last_line} \033[0m")
+                    self.monitor_queue.put(("RX", last_line))
+                    self.response_queue.put(last_line)
+                self._reset_rx_state_unlocked()
+                return
 
-            elif last_line.startswith("Error"):
+            if last_line.startswith("Error"):
                 # Device returned an error message.
                 print(f"\033[91mErr Received: {last_line} \033[0m")
-                self.monitor_queue.put(("ERR", payload))  
+                self.monitor_queue.put(("ERR", last_line))
                 self.response_queue.put(last_line)
-                self._response_qualifier = None
-                self._multiline_response = False
-                self._multiline_buffer.clear()
-                self.line_count = 0
+                self._reset_rx_state_unlocked()
                 self._measurement_running = scpi_consts.MeasureAction.STOP
-            elif last_line.startswith("#M;"):
+                return
+
+            if last_line.startswith("#M;"):
                 # Continuous measurement data packet.
                 print(f"Meas  Received: \033[94m {last_line} \033[0m")
-                self.monitor_queue.put(("RX", payload)) 
+                self.monitor_queue.put(("RX", last_line))
                 self.meas_data_queue.put(last_line)
-            elif last_line.startswith("Measurement completed!"):
-                # Signal indicating measurement process finish.
-                self._measurement_running = scpi_consts.MeasureAction.STOP
+                return
 
-    def _prepare_and_write(self, cmd: str, resp_qualifier: str | None, multiline_response: bool) -> None:
+            if last_line.startswith("Measurement completed!"):
+                # Signal indicating measurement process finish.
+                self.monitor_queue.put(("RX", last_line))
+                self._measurement_running = scpi_consts.MeasureAction.STOP
+                return
+
+            # Accumulate intermediate multiline or streamed payload lines.
+            if stream_file is not None:
+                if self._stream_skip_first_line and not self._stream_header_skipped:
+                    self._stream_header_skipped = True
+                else:
+                    stream_file.write(f"{last_line}\n")
+                    self.line_count += 1
+            elif multiline:
+                self._multiline_buffer.append(last_line)
+                self.line_count = len(self._multiline_buffer)
+
+    def _prepare_and_write(self, cmd: str, resp_qualifier: str | None, multiline_response: bool,
+                           stream_file: IO[str] | None = None, skip_first_line: bool = False, ) -> None:
         """Resets response state atomically and writes the SCPI command to UART.
 
         Args:
             cmd (str): SCPI command string without termination.
             resp_qualifier (str | None): Expected response qualifier substring.
             multiline_response (bool): True if the command expects a multi-line response.
+            stream_file (IO[str] | None): Optional open file handle to stream multiline lines directly to disk.
+            skip_first_line (bool): True to omit the first framing header line when streaming.
         """
         with self._state_lock:
             while not self.response_queue.empty():
@@ -276,6 +344,9 @@ class uTTA_Serial_Communication:
             self._response_qualifier = resp_qualifier
             self._multiline_response = multiline_response
             self._multiline_buffer.clear()
+            self._stream_file = stream_file
+            self._stream_skip_first_line = skip_first_line
+            self._stream_header_skipped = False
             self.line_count = 0
 
             if cmd.startswith("MEAS:START"):
@@ -333,7 +404,8 @@ class uTTA_Serial_Communication:
         except queue.Empty:
             return False, ""
 
-    def _send_command(self, cmd: str, resp_qualifier: str | None = None, timeout: float = 2, multiline_response: bool = False) -> tuple[bool, str]:
+    def _send_command(self, cmd: str, resp_qualifier: str | None = None, timeout: float = 2, multiline_response: bool = False,
+                      stream_file: IO[str] | None = None, skip_first_line: bool = False, ) -> tuple[bool, str]:
         """Sends an SCPI command and waits synchronously for matching response.
 
         Args:
@@ -341,11 +413,13 @@ class uTTA_Serial_Communication:
             resp_qualifier (str | None): Mandatory string qualifier expected in response.
             timeout (float): Maximum time in seconds to block for answer.
             multiline_response (bool): Indicates multi-line stream handling.
+            stream_file (IO[str] | None): Optional open file handle for direct line-by-line streaming.
+            skip_first_line (bool): True to omit the first header line in streaming mode.
 
         Returns:
             tuple[bool, str]: Tuple containing execution success status and device response output.
         """
-        self._prepare_and_write(cmd, resp_qualifier, multiline_response)
+        self._prepare_and_write(cmd, resp_qualifier, multiline_response, stream_file, skip_first_line)
 
         if resp_qualifier:
             try:
@@ -354,10 +428,7 @@ class uTTA_Serial_Communication:
             except queue.Empty:
                 with self._state_lock:
                     if self._response_qualifier == resp_qualifier:
-                        self._response_qualifier = None
-                        self._multiline_response = False
-                        self._multiline_buffer.clear()
-                        self.line_count = 0
+                        self._reset_rx_state_unlocked()
                 return False, f"1.100 {self.error_codes['1.100']}"
         return True, "No Query"
 
@@ -454,11 +525,11 @@ class uTTA_Serial_Communication:
             d_time = abs(utta_time - system_time)
             print(f"System Time {system_time}, uTTA-Time {utta_time}, Difference {d_time.seconds}")
 
-            # Re-synchronize when deviation equals or exceeds 10 seconds
+            # Re-synchronize when deviation equals or exceeds 10 seconds.
             if d_time.seconds >= 10:
                 self.set_system_date(datetime.now())
                 self.set_system_time(datetime.now())
-    
+
     def set_system_time(self, sys_time: datetime) -> bool:
         """Sets target device clock time component.
 
@@ -595,6 +666,28 @@ class uTTA_Serial_Communication:
             msg = self.process_downloaded_file(msg)
         return success, msg
 
+    def download_file_to_path(self, file_name: str, dest_path: str | os.PathLike, timeout: int = 300, ) -> tuple[bool, str]:
+        """Streams a flash file directly to disk to avoid large RAM spikes and GC stalls.
+
+        Args:
+            file_name (str): Remote target file path on the device flash.
+            dest_path (str | os.PathLike): Local file path to write the streamed data into.
+            timeout (int): Timeout threshold in seconds. Defaults to 300.
+
+        Returns:
+            tuple[bool, str]: Success status and EOF footer message or error string.
+        """
+        with open(dest_path, "w", encoding="utf-8", buffering=65536) as out_f:
+            success, msg = self._send_command(
+                f"MEM:READ {file_name}",
+                resp_qualifier="Read took ",
+                timeout=timeout,
+                multiline_response=True,
+                stream_file=out_f,
+                skip_first_line=True,
+            )
+        return success, msg
+
     def download_file_v2(self, file_name: str = r"/", timeout: int = 300) -> None:
         """Starts a non-blocking download of a measurement file from the uTTA device.
         This is a non blocking function. Download progress must be checked in a spearate call. 
@@ -632,8 +725,11 @@ class uTTA_Serial_Communication:
         return "\n".join(lines)
 
     def upload_file(self, file_path: str) -> tuple[bool, dict]:
-        """Uploads a local text file into device flash storage.
-        This function is locked during any measurement and can only be performed while the measurement is stopped. 
+        """Uploads a local file to device flash or applies a .ucf calibration file.
+
+        For .ucf files, the existing Cali.ucf entry is deleted, the file is
+        written via write_calibration_file, and the device is reset so the new
+        calibration is loaded into active RAM. All other files use MEM:UPL.
 
         Args:
             file_path (str): Local filesystem source path.
@@ -642,13 +738,51 @@ class uTTA_Serial_Communication:
             tuple[bool, dict]: Success status and execution status dictionary.
         """
         status: dict[str, Any] = {}
-        success = False
-        if file_path:
-            file_name = os.path.basename(file_path)
-            with open(file_path, "r", encoding="utf-8") as send_file:
-                file_content = send_file.readlines()
-            success, status = self.__file_upload(file_name, file_content)
-        return success, status
+        if not file_path:
+            status["Error"] = "No file path provided"
+            return False, status
+
+        if not os.path.isfile(file_path):
+            status["Error"] = f"File not found: {file_path}"
+            return False, status
+
+        if os.path.splitext(file_path)[1].lower() == ".ucf":
+            return self._upload_calibration_file(file_path)
+
+        file_name = os.path.basename(file_path)
+        with open(file_path, "r", encoding="utf-8") as send_file:
+            file_content = send_file.readlines()
+        return self.__file_upload(file_name, file_content)
+
+    def _upload_calibration_file(self, file_path: str) -> tuple[bool, dict]:
+        """Replaces Cali.ucf, writes calibration via driver, and reloads via reset.
+
+        Args:
+            file_path (str): Local path to a .ucf calibration file.
+
+        Returns:
+            tuple[bool, dict]: Success status and step-by-step status dictionary.
+        """
+        status: dict[str, Any] = {"Calibration_File": os.path.basename(file_path)}
+
+        if not self.delete_file("Cali.ucf"):
+            status["Error"] = "Failed to delete existing Cali.ucf"
+            return False, status
+        status["Deleted_Existing"] = True
+
+        if not self.write_calibration_file(file_path):
+            status["Error"] = "Failed to write calibration file"
+            return False, status
+        status["Written"] = True
+
+        reset_ok, reset_info = self.reset_instrument()
+        status["Reset_Info"] = reset_info
+        if not reset_ok:
+            status["Error"] = f"Reset after calibration failed: {reset_info}"
+            return False, status
+        status["Reloaded_RAM"] = True
+        return True, status
+
 
     def __file_upload(self, file_name: str, file_contents: list[str], interline_delay: float = 0.02, ) -> tuple[bool, dict]:
         """Uploads raw file lines across the serial link.
@@ -1073,8 +1207,8 @@ class uTTA_Serial_Communication:
         Returns:
             tuple[bool, str]: Success status and execution result string.
         """
-        ch = channel
-        ch = 0  # forced to zero
+        _ = channel
+        ch = 0  # Forced to zero.
         success, msg = self._send_command(f"MEAS:SET ISEN,{ch},{i_sense * 1000000}", resp_qualifier="OK ")
         if success:
             ret_val = int(msg.replace("OK ", "").strip())
@@ -1139,9 +1273,7 @@ class uTTA_Serial_Communication:
         """
         gains = msg.replace("#PGA ", "").strip().split(";")
         if len(gains) == 3:
-            return {"Set": int(gains[0]),
-                    "Cooling": int(gains[1]),
-                    "Heating": int(gains[2]), }
+            return {"Set": int(gains[0]), "Cooling": int(gains[1]), "Heating": int(gains[2])}
         return {"Error": "Too few parameters returned"}
 
     def control_ext_power_supply(self, enable: bool) -> tuple[bool, dict]:
@@ -1282,30 +1414,35 @@ class uTTA_Serial_Communication:
         return success, status
 
     def calibrate_measurement(self, raw: RawMeasurementSample) -> MeasurementSample:
+        """Applies channel calibration to a raw measurement sample.
 
+        Args:
+            raw (RawMeasurementSample): Uncalibrated ADC sample from the device.
+
+        Returns:
+            MeasurementSample: Calibrated diode voltages, current, and thermocouple temperatures.
+        """
         cal = self.system_calibration
-
         diode_voltages = []
 
         for ch in range(self._channels.diode_count):
-
-            # Select differential amplifier calibration
+            # Select differential amplifier calibration.
             diff_cal = cal[f"DIFF{ch}"]
 
             if ch == 0:
-                # Variable PGA for heated channel
+                # Variable PGA for heated channel.
                 pa_name = f"PA_0{raw.pga_gain}"
                 v_offset = self.v_offs0
-
             else:
-                # Fixed gain for monitored channels
+                # Fixed gain for monitored channels.
                 pa_name = f"PA_{ch}0"
                 v_offset = self.v_offs1
 
             pa_cal = cal[pa_name]
-
-            voltage = AdcChannelCalibration.scale_signal_chain(adc_counts=raw.adc_diode[ch], pa_cal=pa_cal, diff_cal=diff_cal, v_offset=v_offset, )
-
+            voltage = AdcChannelCalibration.scale_signal_chain(adc_counts=raw.adc_diode[ch],
+                                                               pa_cal=pa_cal,
+                                                               diff_cal=diff_cal,
+                                                               v_offset=v_offset, )
             diode_voltages.append(float(voltage))
 
         current = cal["ADC_I"].scale_current_channel(raw.adc_current)
@@ -1343,14 +1480,13 @@ class uTTA_Serial_Communication:
 
 
         """
-
         if not line.startswith("#M;"):
             return None
 
         fields = line.strip().split(";")
         cfg = self._channels
 
-        # Prefix + 10 values
+        # Prefix + 10 values.
         if len(fields) != cfg.expected_meas_fields:
             return None
 
@@ -1367,7 +1503,7 @@ class uTTA_Serial_Communication:
             tc = tuple(float(v) for v in fields[adc_end:tc_end])
         except ValueError:
             return None
-        
+
         state_min, state_max = cfg.state_range
         pga_min, pga_max = cfg.pga_range
         adc_min, adc_max = cfg.adc_range
@@ -1379,27 +1515,24 @@ class uTTA_Serial_Communication:
             return None
         if any(not (tc_min <= v <= tc_max) for v in tc):
             return None
-        
+
         # Keep single-current compatibility while preserving all parsed current ADCs.
         primary_current_adc = adc_current[0] if adc_current else 0
-        return RawMeasurementSample(
-            state=state,
-            pga_gain=pga,
-            adc_diode=adc_diode,
-            adc_current=primary_current_adc,
-            thermocouples=tc,
-        )
+        self._last_raw_sample = RawMeasurementSample(state=state,
+                                                     pga_gain=pga,
+                                                     adc_diode=adc_diode,
+                                                     adc_current=primary_current_adc,
+                                                     thermocouples=tc, )
+        return self._last_raw_sample
 
     def get_calibrated_measurement_data(self) -> tuple[bool, MeasurementSample | None]:
         """Read and calibrate the next measurement packet."""
 
         available, line = self.get_measurement_data()
-
         if not available:
             return False, None
 
         raw = self.parse_measurement_line(line)
-
         if raw is None:
             return False, None
 
