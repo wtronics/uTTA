@@ -72,6 +72,7 @@ uint8_t CheckMemoryFileFit(void);
 
 #define DEBUG_INIT
 //#define DEBUG_LVL1
+//#define ENABLE_FILE_TIME_DEBUG
 
 #ifdef DEBUG_INIT
 #define INIT_DBG(...) UART_printf(__VA_ARGS__)
@@ -84,6 +85,27 @@ uint8_t CheckMemoryFileFit(void);
 #else
 #define DBG_LVL1(...)
 #endif
+
+
+#ifdef ENABLE_FILE_TIME_DEBUG
+#define LOG_SYS_TIME_TO_FILE(lfs_ptr, file_ptr, tag_str) do {                               \
+    char _dbg_buf[64];                                                                      \
+    const int _dbg_len = snprintf(                                                          \
+        _dbg_buf, sizeof(_dbg_buf), "#D;%lu;%s;%d;%ld;%ld;\n",                              \
+        static_cast<unsigned long>(GetTick()),                                              \
+		(tag_str),																			\
+        static_cast<int>(FlagMeasurementState),                                             \
+        static_cast<long>(ADC_TotalBlocks),                                                 \
+        static_cast<long>(Log_WrittenBlocks)                                                \
+    );                                                                                      \
+    if (_dbg_len > 0) {                                                                     \
+        LFS_WRITE_STRING((lfs_ptr), (file_ptr), _dbg_buf);                                  \
+    }                                                                                       \
+} while (0)
+#else
+#define LOG_SYS_TIME_TO_FILE(lfs_ptr, file_ptr, tag_str) do { } while (0)
+#endif
+
 
 union ADC_conv{
   uint32_t ADC_Reg;
