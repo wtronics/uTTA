@@ -31,6 +31,8 @@
 #endif /* USE_FULL_ASSERT */
 
 #include "math.h"
+//#include "lfs.h"
+//#include "w25qxx_littlefs.h"
 
 
 #define UTTA_OWNER "WK"
@@ -42,10 +44,11 @@
 //#define ENABLE_TIMER_DEBUGGING
 
 
-#define UTTA_SW_VERSION "2.6"
+
+#define UTTA_SW_VERSION "2.7"
 #define UMF_FILEVERSION "3.6"
 
-#define CHANNEL_NAME_MAX_LENGTH 31								// Max Length of the channel Name
+#define CHANNEL_NAME_MAX_LENGTH 31		// Max Length of the channel Name
 #define MAX_DUT_NAME_LENGTH 50 + 5 		// Max length of the Dut name + 4 characters for file extension (.umf)
 
 #define MEAS_NOTE_LINES       4			// Maximum number of lines of the measurement note
