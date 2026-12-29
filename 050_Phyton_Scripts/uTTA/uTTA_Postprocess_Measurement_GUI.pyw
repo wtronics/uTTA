@@ -32,6 +32,8 @@ https://creativecommons.org/licenses/by-nc-sa/4.0/
 """uTTA Postprocess Measurement GUI Application."""
 
 from datetime import datetime
+import argparse
+import sys
 import logging
 import os
 from pathlib import Path
@@ -60,7 +62,32 @@ WINDOW_WIDTH = 1580
 WINDOW_HEIGHT = 960
 
 
-class UmfViewerApp(ttk.Window):
+def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse optional command-line arguments for the postprocessing GUI.
+
+    Args:
+        argv (list[str] | None): Optional argument list override for testing.
+
+    Returns:
+        argparse.Namespace: Parsed arguments containing the optional input file path.
+    """
+    parser = argparse.ArgumentParser(description="uTTA Postprocessing GUI")
+    parser.add_argument(
+        "file_path",
+        nargs="?",
+        default=None,
+        help="Optional path to a measurement file to load on startup.",
+    )
+    parser.add_argument(
+        "--file",
+        dest="file_opt",
+        default=None,
+        help="Optional path to a measurement file to load on startup.",
+    )
+    return parser.parse_args(argv)
+
+
+class PostprocessMeasurementApp(ttk.Window):
     """Main application window for uTTA measurement postprocessing."""
 
     def __init__(self) -> None:
@@ -284,11 +311,22 @@ class UmfViewerApp(ttk.Window):
             self.update_widgets()
             self.logger.info("Update of widgets completed")
 
-    def read_measurement_file_callback(self) -> None:
-        """Callback to prompt file selection and process the selected measurement file."""
+    def read_measurement_file_callback(self, file_path: str | None = None) -> None:
+        """Callback to prompt file selection and process the selected measurement file.
 
-        if not Debug_AutoLoadEnable:
-            measfilename = select_file("Select the measurement file", (("uTTA Measurement Files", "*.umf"), ("Text-Files", "*.txt"), ("All files", "*.*")), )
+        Args:
+            file_path (str | None): Optional measurement file path provided via CLI or caller.
+        """
+        if file_path is not None:
+            resolved = Path(file_path).expanduser()
+            if not resolved.is_file():
+                self.logger.warning("CLI measurement file not found: %s", resolved)
+                self.lbl_helpbar.configure(text=f"File not found: {resolved}", style="danger.Inverse.TLabel")
+                self.frm_help_bar.configure(style="danger.TFrame")
+                return
+            measfilename = str(resolved.resolve())
+        elif not Debug_AutoLoadEnable:
+            measfilename = select_file("Select the measurement file", (("uTTA Measurement Files", "*.umf"), ("Text-Files", "*.txt"), ("All files", "*.*")),)
         else:
             measfilename = Debug_AutoLoadFile
 
@@ -301,8 +339,10 @@ class UmfViewerApp(ttk.Window):
             if not self.utta_data.meta_data.FlagTSPCalibrationFile:
                 self.update_calculations()
 
-                self.lbl_helpbar.configure(text=f"File: {self.FileNameWExt} was successfully imported.",
-                                           style="success.Inverse.TLabel")
+                self.lbl_helpbar.configure(
+                    text=f"File: {self.FileNameWExt} was successfully imported.",
+                    style="success.Inverse.TLabel",
+                )
                 self.frm_help_bar.configure(style="success.TFrame")
 
                 self.btn_extrapolation_setup.configure(state=tk.NORMAL)
@@ -328,8 +368,9 @@ class UmfViewerApp(ttk.Window):
                 self.btn_export_t3i_curve.configure(state=tk.DISABLED)
                 self.btn_export_diode_volage.configure(state=tk.DISABLED)
         else:
-            self.lbl_helpbar.configure(text=f"File: {self.FileNameWExt} was not imported.", style="danger.Inverse.TLabel", )
+            self.lbl_helpbar.configure(text=f"File: {self.FileNameWExt} was not imported.", style="danger.Inverse.TLabel")
             self.frm_help_bar.configure(style="danger.TFrame")
+
 
     def open_extrapolation_window_callback(self) -> None:
         """Opens or lifts the TSP extrapolation setup child window."""
@@ -459,5 +500,11 @@ class UmfViewerApp(ttk.Window):
 
 
 if __name__ == "__main__":
-    app = UmfViewerApp()
+    args = parse_cli_args(sys.argv[1:])
+    initial_file = args.file_opt or args.file_path
+
+    app = PostprocessMeasurementApp()
+    if initial_file:
+        app.after_idle(lambda p=initial_file: app.read_measurement_file_callback(file_path=p))
     app.mainloop()
+
