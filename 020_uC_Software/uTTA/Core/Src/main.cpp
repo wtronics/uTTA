@@ -57,12 +57,10 @@ volatile MeasurementStates_t FlagMeasurementState = Meas_State_Idle;
 DeviceModes_t OperatingMode = Mode_Normal;
 char DUT_Name[MAX_DUT_NAME_LENGTH] = {"DUT.umf"};
 
-CH_Def Channels[4] = {
-    {"Driver",   0, -2600, 0},
+CH_Def Channels[4] = { 	{"Driver"  , 0, -2600, 0},
 						{"Monitor1", 0, -2600, 0},
 						{"Monitor2", 0, -2600, 0},
-    {"Spare",    0, -2600, 0}
-};
+						{"Spare"   , 0, -2600, 0}};
 
 char MeasurementNote[MEAS_NOTE_LINES][MEAS_NOTE_LINE_LENGTH + 1] = {};
 
@@ -73,11 +71,7 @@ extern uint8_t RxBuffer_DMA[RX_BFR_SIZE];
 //SCPI Function Prototypes
 extern SCPI_Parser my_instrument;
 
-static inline void SyncPGAForBlock(uint32_t block_counter, uint8_t pga_val)
-{
-  uint8_t slot = (uint8_t)(block_counter % ADC_BFR_BLOCKS);
-  ADC_PGA_Setting[slot] = pga_val;
-}
+static int32_t Log_WrittenBlocks;
 
 /**************************************************************************/
 /*!
@@ -150,8 +144,7 @@ int main(void)
 	  EvalLFSError(w25qxx_littlefs_init(&w25qxx));
 	  lfs_mem_size(&littlefs, "/", &TotalMem);
 	  DBG_LVL1("Total size used memory = %lu bytes\n", TotalMem);
-	  uint32_t lfs_used_bytes = lfs_fs_size(&littlefs) * 0xffff;
-	  DBG_LVL1("Total size used blocks = %lu blocks, %lu bytes\n", lfs_fs_size(&littlefs), lfs_used_bytes);
+	  DBG_LVL1("Total size used blocks = %lu blocks, %lu bytes\n", lfs_fs_size(&littlefs), lfs_fs_size(&littlefs) * 0xffff);
 
 	  Read_CalibrationFromFlash(&littlefs, &file, 0);
 	  FlashMemoryAvailable = 1;
@@ -180,7 +173,6 @@ int main(void)
 			  FileUpload_SerialToFile(message);
 		  }
 	  }
-
 	  DoMeasurement();
 
 	  if (GetTick() > LastTempMeasure){		// Measurement is running
@@ -229,9 +221,8 @@ void DoMeasurement(void)
 	static uint32_t MeasurementStartTime;		// holds the start time of the measurement
 	static uint32_t MeasurementNextStepTime;	// the time when the next timestep will be done (roughly)
 	static uint8_t ADC_BufferReadBlock;
-	static int32_t Log_WrittenBlocks;
+
 	static uint32_t NextOutput;
-	static bool TempLoggingEnabled = false;
 	union ADC_conv adc_val;
 	int16_t ADC_BFR_idx;
 	bool PrintLastADC = false;
@@ -299,7 +290,6 @@ void DoMeasurement(void)
 
 	case Meas_State_InitMeasFile:
 			Meas_StartTime = GetTick();
-			TempLoggingEnabled = false;
 
 			LFS_ret = lfs_file_open(&littlefs, &file, DUT_Name, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC);
 			EvalLFSError(LFS_ret);
@@ -310,6 +300,8 @@ void DoMeasurement(void)
 			}
 
 			WriteFileHeaderToFile(&littlefs, &file);
+
+			LOG_SYS_TIME_TO_FILE(&littlefs, &file, "H");
 
 			MeasurementStartTime = GetTick();
 			MeasurementNextStepTime = MeasurementStartTime + SamplingTiming.PreHeatingTime;
@@ -325,7 +317,6 @@ void DoMeasurement(void)
 						ADC3_DIODE2_IN_AI_CH, ADC4_CURRENT_IN_AI_CH,
 						(uint32_t)&ADC_Buffer12, (uint32_t)&ADC_Buffer34);
 
-			TempLoggingEnabled = true;
 			ENABLE_TIMER;
 
 			FlagMeasurementState = Meas_State_Preheating;
@@ -374,33 +365,22 @@ void DoMeasurement(void)
 		break;
 		
 	case Meas_State_Deinit:					// cooling time is over, stop the whole system
-		TempLoggingEnabled = false;
 		DISABLE_TIMER;												// Disable the timer, to stop the ADC
 		Deinit_ADC();
 		LL_GPIO_ResetOutputPin(PWSTG_EN_DO_GPIO_Port, PWSTG_EN_DO_Pin);		// Disable the powerstage to shut down the heating current
 		LL_GPIO_ResetOutputPin(PSU_EN_DO_GPIO_Port, PSU_EN_DO_Pin);			// Disable the power supply to minimize parasitic effects through the hot powerstage
 		FlagMeasurementState = Meas_State_CloseLog;					// Tell the logging routine to write all data including the last block
 		/* fall through */
+
 	case Meas_State_CloseLog:
-		TempLoggingEnabled = false;
-
-		// Drain remaining ADC blocks up to ADC_TotalBlocks with a bounded retry guard
-		while (Log_WrittenBlocks < ADC_TotalBlocks){
-			ADC_BufferReadBlock = (uint8_t)(Log_WrittenBlocks % ADC_BFR_BLOCKS);
-			uint32_t retry = 0U;
-			while (!WriteBlockToFile(ADC_BufferReadBlock, Log_WrittenBlocks)){
-				retry++;
-				if (retry > 100000U){
-					GlobalWriteErrorFlag = 1;
-					break;
-				}
-			}
-			if (GlobalWriteErrorFlag != 0){
-				break;
-			}
+		// Write the rest of the buffer
+		do{
+			ADC_BufferReadBlock = Log_WrittenBlocks % ADC_BFR_BLOCKS;
+			WriteBlockToFile(ADC_BufferReadBlock, Log_WrittenBlocks);
 			Log_WrittenBlocks++;
-		}
+		}while(Log_WrittenBlocks <= ADC_TotalBlocks);
 
+		LOG_SYS_TIME_TO_FILE(&littlefs, &file,"F");
 		WriteFileFooterToFile(&littlefs, &file, ADC_CoolingStartBlock, ADC_TotalBlocks);
 		LFS_ret = lfs_file_sync(&littlefs, &file);
 		EvalLFSError(LFS_ret);
@@ -504,14 +484,13 @@ void DoMeasurement(void)
 		}
 
 		if (GetTick() > NextOutput){		// Measurement is running
-			if (TempLoggingEnabled && (OperatingMode == Mode_Normal) &&
-				(FlagMeasurementState < Meas_State_Deinit)){
+			if (OperatingMode == Mode_Normal){
 				WriteTemperaturesToFile();
 			}
 
 			if ((GetTick() - NextOutput) < MEASURE_DATA_UPDATE_TIME){
 				NextOutput += MEASURE_DATA_UPDATE_TIME;
-			}else{
+      		}else{  // catch up with the timer
 				NextOutput = GetTick() + MEASURE_DATA_UPDATE_TIME;
 			}
 			Meas_RunTime = GetTick() - Meas_StartTime;
@@ -519,7 +498,7 @@ void DoMeasurement(void)
 		}
 	}
 
-	if(PrintLastADC){
+	if (PrintLastADC){
 
 		ADC_BFR_idx = (ADC_BFR_BLOCKS * ADC_BFR_SIZE - DMA1_Channel1->CNDTR) - 1U;
 		if( ADC_BFR_idx < 1)
@@ -533,11 +512,7 @@ void DoMeasurement(void)
     	uint16_t adc3 = adc_val.ADC_Val[0];
     	uint16_t adc4 = adc_val.ADC_Val[1];
 
-		uint8_t pga_block = ADC_PGA_Setting[ADC_TotalBlocks % ADC_BFR_BLOCKS];
-
-		// UART_printf("#M;%d;%u;%u;%u;%u;%u;%u",
-		//             FlagMeasurementState, pga_block, dma_synced,
-		//             adc1, adc2, adc3, adc4);
+		uint8_t pga_block = PGA_Gains.Set;
 
 		UART_printf("#M;%d;%u;%u;%u;%u;%u",
 					FlagMeasurementState, pga_block,
@@ -573,7 +548,8 @@ uint8_t WriteBlockToFile(uint8_t ReadBlock, uint32_t TotalWrittenBlocks){
 	int LFS_ret = 0;
 
 	if ((DMA_CurrentPos > Block_End) || (DMA_CurrentPos < Block_Start)){	// check if the DMA counter is out of the way...
-		LL_GPIO_SetOutputPin(DBG_IO2_GPIO_Port, DBG_IO2_Pin);
+		LOG_SYS_TIME_TO_FILE(&littlefs, &file, "B");
+		//LL_GPIO_SetOutputPin(DBG_IO2_GPIO_Port, DBG_IO2_Pin);
 		// format every sample into a line and print it onto the SD card. (single utoa's are ~50% faster than one sprintf)
 		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, "#B;");	// Block Number
 		utoa(TotalWrittenBlocks, LogWriteBfr, 10);
@@ -609,9 +585,10 @@ uint8_t WriteBlockToFile(uint8_t ReadBlock, uint32_t TotalWrittenBlocks){
 			GlobalWriteErrorFlag = 1;
 		}
 
-		LL_GPIO_ResetOutputPin(DBG_IO2_GPIO_Port, DBG_IO2_Pin);
+		//LL_GPIO_ResetOutputPin(DBG_IO2_GPIO_Port, DBG_IO2_Pin);
 		return 1;
 	}
+
 	return 0;
 }
 
@@ -622,6 +599,8 @@ uint8_t WriteBlockToFile(uint8_t ReadBlock, uint32_t TotalWrittenBlocks){
 */
 uint8_t WriteTemperaturesToFile(void){
 	int LFS_ret = 0;
+
+	LOG_SYS_TIME_TO_FILE(&littlefs, &file, "T");
 
 	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, "#T;");
 	EvalLFSError(LFS_ret);
@@ -740,13 +719,11 @@ void Error_Handler(void)
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
-  while (1)
-  {
-  }
+  while (1) {}
   /* USER CODE END Error_Handler_Debug */
 }
 
-#ifdef  USE_FULL_ASSERT
+#ifdef USE_FULL_ASSERT
 /**
   * @brief  Reports the name of the source file and the source line number
   *         where the assert_param error has occurred.
