@@ -23,21 +23,25 @@ class ChannelConfig:
     """Configuration of the measurement channels.
 
     Args:
+        adc_reference (float): The reference voltage of the ADC in volts
         diode_count (int): Number of diode measurement channels (ch0 is heated, others are monitored).
         thermocouple_count (int): Number of thermocouple channels.
         current_count (int): Number of current measurement channels.
         state_range (tuple[int, int]): Valid inclusive range for internal state machine values.
         pga_range (tuple[int, int]): Valid inclusive range for PGA gain indices.
+        adc_resolution (int): The resolution of the measurement devices ADC in bit.
         adc_range (tuple[int, int]): Valid inclusive raw ADC count range.
         tc_range (tuple[float, float]): Valid inclusive thermocouple temperature range in °C.
     """
-
+    
+    adc_reference: float = 3.3
     diode_count: int = 3
     thermocouple_count: int = 4
     current_count: int = 1
     state_range: tuple[int, int] = (0, 21)
     pga_range: tuple[int, int] = (0, 3)
-    adc_range: tuple[int, int] = (0, 4095)
+    adc_resolution: int = 12
+    adc_range: tuple[int, int] = (0, (2**adc_resolution) - 1)
     tc_range: tuple[float, float] = (0.0, 127.0)
 
     @property
