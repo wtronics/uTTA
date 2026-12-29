@@ -36,6 +36,8 @@ https://creativecommons.org/licenses/by-nc-sa/4.0/
 
 from datetime import datetime as dt
 from pathlib import Path
+import argparse
+import sys
 from typing import Any
 import tkinter as tk
 import tkinter.filedialog as fd
@@ -86,6 +88,31 @@ ColInterp_R2 = ColInterp_Quad + 1
 
 WINDOW_WIDTH = 1580
 WINDOW_HEIGHT = 960
+
+
+def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse optional command-line arguments for the postprocessing GUI.
+
+    Args:
+        argv (list[str] | None): Optional argument list override for testing.
+
+    Returns:
+        argparse.Namespace: Parsed arguments containing the optional input file path.
+    """
+    parser = argparse.ArgumentParser(description="uTTA Postprocessing GUI")
+    parser.add_argument(
+        "file_path",
+        nargs="?",
+        default=None,
+        help="Optional path to a measurement file to load on startup.",
+    )
+    parser.add_argument(
+        "--file",
+        dest="file_opt",
+        default=None,
+        help="Optional path to a measurement file to load on startup.",
+    )
+    return parser.parse_args(argv)
 
 TksheetFormatterInstance = Any
 
@@ -657,10 +684,22 @@ class CalApp(ttk.Window):
             self.lbl_helpbar.configure(text="File: " + self.meas_file_path 
                                        + " was not imported.", style="warning.Inverse.TLabel", )
 
-    def read_measurement_file_callback(self) -> None:
-        """Loads a calibration measurement file, interpolates channels, and finds steady states."""
-        measfilename = select_file("Select the measurement file",
-                                   (("uTTA Measurement Files", "*.umf"), ("Text-Files", "*.txt"), ("All files", "*.*")), )
+    def read_measurement_file_callback(self, file_path: str | None = None) -> None:
+        """Loads a calibration measurement file, interpolates channels, and finds steady states.
+
+        Args:
+            file_path (str | None): Optional measurement file path provided via CLI or caller.
+        """
+
+        if file_path is not None:
+            resolved = Path(file_path).expanduser()
+            if not resolved.is_file():
+                self.lbl_helpbar.configure(text=f"File not found: {resolved}", style="danger.Inverse.TLabel")
+                return
+            measfilename = str(resolved.resolve())
+        else: 
+            measfilename = select_file("Select the measurement file", (("uTTA Measurement Files", "*.umf"), ("Text-Files", "*.txt"), ("All files", "*.*")),)
+
         if len(measfilename) > 0:
             self.meas_file_path, self.meas_file_name, self.meas_file_dirname = split_file_path(measfilename)
             self.utta_data = UttaZthProcessing()
@@ -920,5 +959,9 @@ class CalApp(ttk.Window):
 
 
 if __name__ == "__main__":
+    args = parse_cli_args(sys.argv[1:])
+    initial_file = args.file_opt or args.file_path
     app = CalApp()
+    if initial_file:
+        app.after_idle(lambda p=initial_file: app.read_measurement_file_callback(file_path=p))
     app.mainloop()
