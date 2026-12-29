@@ -53,8 +53,8 @@ class ModernNavSidebar(tb.Frame):
         super().__init__(parent)
         
         self.callback = callback  
-        self.NAVBAR_WIDTH = 65 # fixed witdh of the navigation sidebar
-        self.EXPANDED_WIDTH = 350 # final width of the folded menu
+        self.NAVBAR_WIDTH = 55 # fixed witdh of the navigation sidebar
+        self.EXPANDED_WIDTH = 400 # final width of the folded menu
         self.ANIMATION_DURATION = 300  
   
         # Get colors from the current theme
