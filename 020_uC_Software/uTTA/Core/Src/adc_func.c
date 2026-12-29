@@ -7,6 +7,17 @@
 
 #include "adc_func.h"
 
+
+static void ADC_StabilizeRegulatorDelay(void)
+{
+  uint32_t wait_loop_index;
+  wait_loop_index = ((LL_ADC_DELAY_INTERNAL_REGUL_STAB_US * (SystemCoreClock / (100000U * 2U))) / 10U);
+  while (wait_loop_index != 0U)
+  {
+    wait_loop_index--;
+  }
+}
+
 /**
   * @brief ADC1 Initialization Function
   * @param None
@@ -30,19 +41,7 @@ void MX_ADC1_Init(void)
 
   /* Enable ADC internal voltage regulator */
   LL_ADC_EnableInternalRegulator(ADC1);
-  /* Delay for ADC internal voltage regulator stabilization. */
-  /* Compute number of CPU cycles to wait for, from delay in us. */
-  /* Note: Variable divided by 2 to compensate partially */
-  /* CPU processing cycles (depends on compilation optimization). */
-  /* Note: If system core clock frequency is below 200kHz, wait time */
-  /* is only a few CPU processing cycles. */
-  uint32_t wait_loop_index;
-  wait_loop_index = ((LL_ADC_DELAY_INTERNAL_REGUL_STAB_US * (SystemCoreClock / (100000 * 2))) / 10);
-  while(wait_loop_index != 0)
-  {
-    wait_loop_index--;
-  }
-
+  ADC_StabilizeRegulatorDelay();
 }
 
 /**
@@ -68,19 +67,7 @@ void MX_ADC2_Init(void)
 
   /* Enable ADC internal voltage regulator */
   LL_ADC_EnableInternalRegulator(ADC2);
-  /* Delay for ADC internal voltage regulator stabilization. */
-  /* Compute number of CPU cycles to wait for, from delay in us. */
-  /* Note: Variable divided by 2 to compensate partially */
-  /* CPU processing cycles (depends on compilation optimization). */
-  /* Note: If system core clock frequency is below 200kHz, wait time */
-  /* is only a few CPU processing cycles. */
-  uint32_t wait_loop_index;
-  wait_loop_index = ((LL_ADC_DELAY_INTERNAL_REGUL_STAB_US * (SystemCoreClock / (100000 * 2))) / 10);
-  while(wait_loop_index != 0)
-  {
-    wait_loop_index--;
-  }
-
+  ADC_StabilizeRegulatorDelay();
 }
 
 /**
@@ -106,19 +93,7 @@ void MX_ADC3_Init(void)
 
   /* Enable ADC internal voltage regulator */
   LL_ADC_EnableInternalRegulator(ADC3);
-  /* Delay for ADC internal voltage regulator stabilization. */
-  /* Compute number of CPU cycles to wait for, from delay in us. */
-  /* Note: Variable divided by 2 to compensate partially */
-  /* CPU processing cycles (depends on compilation optimization). */
-  /* Note: If system core clock frequency is below 200kHz, wait time */
-  /* is only a few CPU processing cycles. */
-  uint32_t wait_loop_index;
-  wait_loop_index = ((LL_ADC_DELAY_INTERNAL_REGUL_STAB_US * (SystemCoreClock / (100000 * 2))) / 10);
-  while(wait_loop_index != 0)
-  {
-    wait_loop_index--;
-  }
-
+  ADC_StabilizeRegulatorDelay();
 }
 
 /**
@@ -145,19 +120,7 @@ void MX_ADC4_Init(void)
 
   /* Enable ADC internal voltage regulator */
   LL_ADC_EnableInternalRegulator(ADC4);
-  /* Delay for ADC internal voltage regulator stabilization. */
-  /* Compute number of CPU cycles to wait for, from delay in us. */
-  /* Note: Variable divided by 2 to compensate partially */
-  /* CPU processing cycles (depends on compilation optimization). */
-  /* Note: If system core clock frequency is below 200kHz, wait time */
-  /* is only a few CPU processing cycles. */
-  uint32_t wait_loop_index;
-  wait_loop_index = ((LL_ADC_DELAY_INTERNAL_REGUL_STAB_US * (SystemCoreClock / (100000 * 2))) / 10);
-  while(wait_loop_index != 0)
-  {
-    wait_loop_index--;
-  }
-
+  ADC_StabilizeRegulatorDelay();
 }
 
 /**************************************************************************/
@@ -183,11 +146,12 @@ void Enable_ADC_Clock(void){
     @returns none
 */
 /**************************************************************************/
-void Init_ADC_DMA(uint32_t ADC1_Ch, uint32_t ADC2_Ch, uint32_t ADC3_Ch, uint32_t ADC4_Ch, uint32_t ADC_Buffer12, uint32_t ADC_Buffer34){
-
+void Init_ADC_DMA(uint32_t ADC1_Ch, uint32_t ADC2_Ch, uint32_t ADC3_Ch, uint32_t ADC4_Ch,
+                  uint32_t ADC_Buffer12, uint32_t ADC_Buffer34){
 	ADC_Init(ADC1, ADC1_Ch);
 	ADC_Init(ADC2, ADC2_Ch);
 
+  LL_DMA_DisableChannel(DMA1, LL_DMA_CHANNEL_1);
 	// Set the ADC12 DMA counter to the size of the ADC Buffer
 	LL_DMA_SetDataLength(DMA1, LL_DMA_CHANNEL_1, ADC_BFR_BLOCKS * ADC_BFR_SIZE);
 
@@ -202,7 +166,6 @@ void Init_ADC_DMA(uint32_t ADC1_Ch, uint32_t ADC2_Ch, uint32_t ADC3_Ch, uint32_t
 	LL_DMA_SetPeriphSize(DMA1, LL_DMA_CHANNEL_1, LL_DMA_PDATAALIGN_WORD);
 	LL_DMA_SetMemoryIncMode(DMA1, LL_DMA_CHANNEL_1, LL_DMA_MEMORY_INCREMENT);
 	LL_DMA_SetMode(DMA1, LL_DMA_CHANNEL_1, LL_DMA_MODE_CIRCULAR);
-	//LL_DMA_EnableIT_TE(DMA1, LL_DMA_CHANNEL_1);
 
 	LL_DMA_ClearFlag_GI1(DMA1); // Clear general global interrupts for DMA1_CH1
 	NVIC_SetPriority(DMA1_Channel1_IRQn,15);//(1111b) Group priority 16
@@ -215,15 +178,17 @@ void Init_ADC_DMA(uint32_t ADC1_Ch, uint32_t ADC2_Ch, uint32_t ADC3_Ch, uint32_t
 
 	LL_ADC_Enable(ADC1);
 	LL_ADC_Enable(ADC2);
+  while (LL_ADC_IsActiveFlag_ADRDY(ADC1) == 0U) {}
+  while (LL_ADC_IsActiveFlag_ADRDY(ADC2) == 0U) {}
 
 	LL_ADC_REG_StartConversion(ADC1);
 	LL_ADC_REG_StartConversion(ADC2);
 
-
 	ADC_Init(ADC3, ADC3_Ch);
 	ADC_Init(ADC4, ADC4_Ch);
 
-	// Set the ADC34 DMA counter to the size of the ADC Buffer
+	LL_DMA_DisableChannel(DMA2, LL_DMA_CHANNEL_5);
+  // Set the ADC34 DMA counter to the size of the ADC Buffer
 	LL_DMA_SetDataLength(DMA2, LL_DMA_CHANNEL_5, ADC_BFR_BLOCKS * ADC_BFR_SIZE);
 
 	// Set the peripheral source address to the ADC conversion result register
@@ -237,11 +202,9 @@ void Init_ADC_DMA(uint32_t ADC1_Ch, uint32_t ADC2_Ch, uint32_t ADC3_Ch, uint32_t
 	LL_DMA_SetPeriphSize(DMA2, LL_DMA_CHANNEL_5, LL_DMA_PDATAALIGN_WORD);
 	LL_DMA_SetMemoryIncMode(DMA2, LL_DMA_CHANNEL_5, LL_DMA_MEMORY_INCREMENT);
 	LL_DMA_SetMode(DMA2, LL_DMA_CHANNEL_5, LL_DMA_MODE_CIRCULAR);
-	//LL_DMA_EnableIT_TE(DMA2, LL_DMA_CHANNEL_5);
 
-	LL_DMA_ClearFlag_GI5(DMA2); // Clear general global interrupts for DMA2_CH5
-
-	NVIC_SetPriority(DMA2_Channel5_IRQn,14);//(1111b) Group priority 16
+  LL_DMA_ClearFlag_GI5(DMA2); // Clear general global interrupts for DMA2_CH5
+	NVIC_SetPriority(DMA2_Channel5_IRQn, 14);//(1111b) Group priority 16
 	NVIC_EnableIRQ(DMA2_Channel5_IRQn);
 
 	LL_ADC_SetCommonClock(ADC34_COMMON, LL_ADC_CLOCK_SYNC_PCLK_DIV1);
@@ -251,6 +214,8 @@ void Init_ADC_DMA(uint32_t ADC1_Ch, uint32_t ADC2_Ch, uint32_t ADC3_Ch, uint32_t
 
 	LL_ADC_Enable(ADC3);
 	LL_ADC_Enable(ADC4);
+  while (LL_ADC_IsActiveFlag_ADRDY(ADC3) == 0U) {}
+  while (LL_ADC_IsActiveFlag_ADRDY(ADC4) == 0U) {}
 
 	LL_ADC_REG_StartConversion(ADC3);
 	LL_ADC_REG_StartConversion(ADC4);
@@ -264,7 +229,6 @@ void Init_ADC_DMA(uint32_t ADC1_Ch, uint32_t ADC2_Ch, uint32_t ADC3_Ch, uint32_t
 	ADC34_COMMON->CSR = 0;
 }
 
-
 /**************************************************************************/
 /*!
     @brief  Initializes a single ADC to the needed configuration
@@ -274,20 +238,19 @@ void Init_ADC_DMA(uint32_t ADC1_Ch, uint32_t ADC2_Ch, uint32_t ADC3_Ch, uint32_t
 */
 /**************************************************************************/
 void ADC_Init(ADC_TypeDef *hADC, uint32_t ADC_Ch){
-
-
-	if(LL_ADC_IsEnabled(hADC))
+  if (LL_ADC_IsEnabled(hADC))
+  {
 		LL_ADC_Disable(hADC);
+  }
 
 	LL_ADC_InitTypeDef ADC_InitStruct = {0};
 	LL_ADC_REG_InitTypeDef ADC_REG_InitStruct = {0};
 
 	hADC->CR = 0;
-	hADC->CFGR = 0;// Clear everything
+  hADC->CFGR = 0; // Clear everything
 
 	LL_ADC_EnableInternalRegulator(hADC);		// Enable ADC Voltage regulator
-
-	LL_mDelay(1);	// Wait 1ms to get the ADCs stable
+  LL_mDelay(1);
 
 	ADC_InitStruct.Resolution = LL_ADC_RESOLUTION_12B;
 	ADC_InitStruct.DataAlignment = LL_ADC_DATA_ALIGN_RIGHT;
@@ -298,7 +261,7 @@ void ADC_Init(ADC_TypeDef *hADC, uint32_t ADC_Ch){
 	ADC_REG_InitStruct.SequencerLength = LL_ADC_REG_SEQ_SCAN_DISABLE;
 	ADC_REG_InitStruct.SequencerDiscont = LL_ADC_REG_SEQ_DISCONT_DISABLE;
 	ADC_REG_InitStruct.ContinuousMode = LL_ADC_REG_CONV_SINGLE;
-	ADC_REG_InitStruct.DMATransfer = LL_ADC_REG_DMA_TRANSFER_LIMITED;
+  ADC_REG_InitStruct.DMATransfer = LL_ADC_REG_DMA_TRANSFER_UNLIMITED;   // changed from previously TRANSFER_LIMITED
 	ADC_REG_InitStruct.Overrun = LL_ADC_REG_OVR_DATA_OVERWRITTEN;
 	LL_ADC_REG_Init(hADC, &ADC_REG_InitStruct);
 
@@ -311,10 +274,10 @@ void ADC_Init(ADC_TypeDef *hADC, uint32_t ADC_Ch){
 	hADC->SQR4 = 0;
 
 	hADC->DIFSEL = 0x00;	// set all ADC channels to single ended mode
-
 	hADC->ISR = 0;			// Clear pending status flags
 
 	LL_ADC_StartCalibration(hADC, LL_ADC_SINGLE_ENDED);
+  while (LL_ADC_IsCalibrationOnGoing(hADC) != 0U) {}
 }
 
 
@@ -338,10 +301,10 @@ void Deinit_ADC(void){
 	LL_DMA_DisableChannel(DMA2, LL_DMA_CHANNEL_5);
 
 	// Clear all control registers
-	ADC1->CR  = 0;
-	ADC2->CR  = 0;
-	ADC3->CR  = 0;
-	ADC4->CR  = 0;
+	ADC1->CR = 0;
+	ADC2->CR = 0;
+	ADC3->CR = 0;
+	ADC4->CR = 0;
 
 	// Clear pending status flags
 	ADC1->ISR = 0;
@@ -349,7 +312,4 @@ void Deinit_ADC(void){
 	ADC3->ISR = 0;
 	ADC4->ISR = 0;
 }
-
-
-
 
