@@ -77,6 +77,10 @@
       <sequence value="a[MEAS:DUT ]"/>
       <description></description>
     </SequenceItem>
+    <SequenceItem name="Set Measurement Note 0">
+      <sequence value="a[MEAS:NOTE 0, ]"/>
+      <description></description>
+    </SequenceItem>
     <SequenceItem name="Set NORMAL Mode">
       <sequence value="a[SYST:MODE NORMAL] h[0A]"/>
       <description></description>
