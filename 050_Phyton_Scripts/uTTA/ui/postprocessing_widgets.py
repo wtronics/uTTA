@@ -30,7 +30,7 @@ import tkinter as tk
 from typing import Any
 
 from ttkbootstrap.constants import E, NSEW, W
-from ttkbootstrap.tooltip import ToolTip
+from ttkbootstrap.widgets import ToolTip
 import ttkbootstrap as ttk
 
 from plotting.plot_engine import UttaPlotData
