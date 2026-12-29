@@ -60,31 +60,22 @@ void SCPI_String_Array::toUpperCase(char *parameter) {
 
 
 int8_t SCPI_String_Array::evalBoolParam(char *parameter){
-	 int8_t RetVal = -1;
-	 char Param[10];
-	 strcpy(Param,parameter);
-	 toUpperCase(Param);
+    char Param[10];
+    snprintf(Param, sizeof(Param), "%s", parameter);
+    toUpperCase(Param);
 
-	if ((strcmp(Param,"HIGH")==0)
-	 || (strcmp(Param,"ON")==0)
-	 || (strcmp(Param,"TRUE")==0)
-	 || (strcmp(Param,"1")==0)) {
-		RetVal = 1;
-	} else if ((strcmp(Param,"LOW")==0)
-			|| (strcmp(Param,"OFF")==0)
-			|| (strcmp(Param,"FALSE")==0)
-			|| (strcmp(Param,"0")==0)) {
-		RetVal = 0;
-	}else{
-		RetVal = -1;
-	}
-	return RetVal;
+  if ((strcmp(Param, "HIGH") == 0) || (strcmp(Param, "ON") == 0) ||
+      (strcmp(Param, "TRUE") == 0) || (strcmp(Param, "1") == 0)) {
+    return 1;
+  }
+  if ((strcmp(Param, "LOW") == 0) || (strcmp(Param, "OFF") == 0) ||
+      (strcmp(Param, "FALSE") == 0) || (strcmp(Param, "0") == 0)) {
+    return 0;
+  }
+  return -1;
 }
 
-// ## SCPI_Commands member functions ##
-
-///Dummy constructor.
-SCPI_Commands::SCPI_Commands(){}
+SCPI_Commands::SCPI_Commands() {}
 
 /*!
  Constructor that extracts and tokenize a command from a message.
