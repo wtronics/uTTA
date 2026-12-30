@@ -23,16 +23,15 @@
 #include "stm32f3xx_ll_usart.h"
 #include "stm32f3xx_ll_gpio.h"
 #include "stm32f3xx_ll_utils.h"
-
 #include "stm32f3xx_it.h"
+#include "math.h"
 
 #if defined(USE_FULL_ASSERT)
 #include "stm32_assert.h"
 #endif /* USE_FULL_ASSERT */
 
-#include "math.h"
-//#include "lfs.h"
-//#include "w25qxx_littlefs.h"
+
+
 
 
 #define UTTA_OWNER "WK"
@@ -44,9 +43,36 @@
 //#define ENABLE_TIMER_DEBUGGING
 
 
+#define UTTA_SW_VERSION "2.8"
+#define UMF_FILEVERSION "3.7"
 
-#define UTTA_SW_VERSION "2.7"
-#define UMF_FILEVERSION "3.6"
+#define MAX_TC_DEVICES 4U		// Number of MAX6675 or MAX31855 devices connected
+
+
+typedef enum {
+	TC_SENSOR_NONE     = 0,
+	TC_SENSOR_MAX6675  = 1,
+	TC_SENSOR_MAX31855 = 2
+} TC_SensorType_t;
+
+#ifdef __cplusplus
+static constexpr TC_SensorType_t TC_SensorConfig[MAX_TC_DEVICES] = {
+	TC_SENSOR_MAX6675,
+	TC_SENSOR_MAX6675,
+	TC_SENSOR_MAX6675,
+	TC_SENSOR_MAX6675
+};
+#else
+static const TC_SensorType_t TC_SensorConfig[MAX_TC_DEVICES] = {
+	TC_SENSOR_MAX6675,
+	TC_SENSOR_MAX6675,
+	TC_SENSOR_MAX6675,
+	TC_SENSOR_MAX6675
+};
+#endif
+
+
+
 
 #define CHANNEL_NAME_MAX_LENGTH 31		// Max Length of the channel Name
 #define MAX_DUT_NAME_LENGTH 50 + 5 		// Max length of the Dut name + 4 characters for file extension (.umf)
@@ -64,6 +90,24 @@
 // ADC Buffer definition
 #define ADC_BFR_BLOCKS 20
 #define ADC_BFR_SIZE   250
+
+// ADC block logging format selection
+#define ADC_LOG_FMT_DECIMAL  0
+#define ADC_LOG_FMT_HEX4     1
+#define ADC_LOG_FMT_BASE64   2
+
+#define ADC_LOG_FORMAT ADC_LOG_FMT_BASE64
+
+#ifndef ADC_LOG_FORMAT
+#define ADC_LOG_FORMAT ADC_LOG_FMT_BASE64
+#endif
+
+#if (ADC_LOG_FORMAT != ADC_LOG_FMT_DECIMAL) && \
+    (ADC_LOG_FORMAT != ADC_LOG_FMT_HEX4) && \
+	(ADC_LOG_FORMAT != ADC_LOG_FMT_BASE64)
+#error "Invalid ADC_LOG_FORMAT. Use ADC_LOG_FMT_DECIMAL, ADC_LOG_FMT_HEX4, or ADC_LOG_FMT_BINARY."
+#endif
+
 
 #define ADC1_DIODE1_PGA_IN_AI_CH 14
 #define ADC2_DIODE2_IN_AI_CH     12
