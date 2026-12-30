@@ -162,6 +162,14 @@ int8_t WriteFileHeaderToFile(lfs_t *lfs, lfs_file_t *file){
 	snprintf(LogWriteBfr, TX_BFR_SIZE, "Device;" UTTA_OWNER ", SN" UTTA_SERIAL_NO "\n");
 	EvalLFSError(LFS_WRITE_STRING(lfs, file, LogWriteBfr));
 
+#if ADC_LOG_FORMAT == ADC_LOG_FMT_DECIMAL
+	EvalLFSError(LFS_WRITE_STRING(lfs, file, "Format;DEC;\n"));
+#elif ADC_LOG_FORMAT == ADC_LOG_FMT_HEX4
+	EvalLFSError(LFS_WRITE_STRING(lfs, file, "Format;HEX;\n"));
+#elif ADC_LOG_FORMAT == ADC_LOG_FMT_BASE64
+	EvalLFSError(LFS_WRITE_STRING(lfs, file, "Format;BASE64;\n"));
+#endif
+
 	/*
 	 * Write the four measurement note slots.
 	 * Each slot is written exactly once, including empty slots; an empty
