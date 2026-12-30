@@ -22,6 +22,7 @@
 #include "MAX6675.h"
 #include "SCPI_server.h"
 #include "dev_cal.h"
+#include <cstring>
 
 /* Private function prototypes -----------------------------------------------*/
 
@@ -48,7 +49,9 @@ volatile Timing_t SamplingTiming = {
 uint32_t Meas_RunTime = 0;
 uint8_t Error_BlinkCtr = 0;
 uint32_t Meas_StartTime = 0;
-float Temp_TypeK[MAX6675_DEVICES];
+int16_t Temp_TypeK_Eights[MAX_TC_DEVICES];
+float Temp_TypeK[MAX_TC_DEVICES];
+
 volatile int GlobalWriteErrorFlag = 0;
 int FlashMemoryAvailable = 0;
 
@@ -178,8 +181,9 @@ int main(void)
 	  if (GetTick() > LastTempMeasure){		// Measurement is running
 		  LastTempMeasure += MEASURE_TEMP_UPDATE_TIME;
 
-		  for (uint8_t TKidx = 0; TKidx < MAX6675_DEVICES; TKidx++){
-			  Temp_TypeK[TKidx] = Read_MAX6675(TKidx);
+		  for (uint8_t TKidx = 0; TKidx < MAX_TC_DEVICES; TKidx++){
+			  Temp_TypeK_Eights[TKidx] = Read_TC_Eighths(TKidx);
+			  Temp_TypeK[TKidx] = MAX_TC_EighthsToFloat(Temp_TypeK_Eights[TKidx]);
 		  }
 
 		  if (FlagMeasurementState){
@@ -518,7 +522,7 @@ void DoMeasurement(void)
 					FlagMeasurementState, pga_block,
 					adc1, adc2, adc3, adc4);
 
-		for (uint8_t TKidx = 0; TKidx < MAX6675_DEVICES; TKidx++){
+		for (uint8_t TKidx = 0; TKidx < MAX_TC_DEVICES; TKidx++){
 			UART_printf(";%.2f", Temp_TypeK[TKidx]);
 		}
 		UART_printf("\n");
@@ -530,95 +534,253 @@ void DoMeasurement(void)
 	}
 }
 
-/**************************************************************************/
-/*!
-    @brief  Write function that brings all data from the memory to the SD card
-    @param  uint8_t ReadBlock				Block from the circular buffer that will be written to the SD card
-    @param  uint32_t TotalWrittenBlocks		Total Number of Blocks written to the SD card
-    @returns 1 if block was written, 0 if DMA is still in progress on the requested block
-*/
-/**************************************************************************/
-uint8_t WriteBlockToFile(uint8_t ReadBlock, uint32_t TotalWrittenBlocks){
-	// calculate the borders of the current block
-	uint16_t Block_Start = ReadBlock * ADC_BFR_SIZE;
-	uint16_t Block_End = (ReadBlock + 1) * ADC_BFR_SIZE;
+#if ADC_LOG_FORMAT == ADC_LOG_FMT_HEX4
+static inline void WriteU16Hex4(char *dst, uint16_t val)
+{
+	static const char hex[] = "0123456789ABCDEF";
+	dst[0] = hex[(val >> 12) & 0x0FU];
+	dst[1] = hex[(val >> 8) & 0x0FU];
+	dst[2] = hex[(val >> 4) & 0x0FU];
+	dst[3] = hex[val & 0x0FU];
+}
+#elif ADC_LOG_FORMAT == ADC_LOG_FMT_BASE64
+static void EncodeBase64_8Bytes(const uint8_t src[8], char dst[12])
+{
+	static constexpr char kB64[] =
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-	// read the DMA counter register and calculate the "forward" value
-	uint16_t DMA_CurrentPos = (ADC_BFR_BLOCKS * ADC_BFR_SIZE) - DMA1_Channel1->CNDTR;
-	int LFS_ret = 0;
+	// Group 1: bytes 0..2 -> 4 chars
+	const uint32_t g0 = (static_cast<uint32_t>(src[0]) << 16) |
+	                    (static_cast<uint32_t>(src[1]) << 8)  |
+	                     static_cast<uint32_t>(src[2]);
+	dst[0] = kB64[(g0 >> 18) & 0x3FU];
+	dst[1] = kB64[(g0 >> 12) & 0x3FU];
+	dst[2] = kB64[(g0 >> 6)  & 0x3FU];
+	dst[3] = kB64[ g0        & 0x3FU];
 
-	if ((DMA_CurrentPos > Block_End) || (DMA_CurrentPos < Block_Start)){	// check if the DMA counter is out of the way...
-		LOG_SYS_TIME_TO_FILE(&littlefs, &file, "B");
-		//LL_GPIO_SetOutputPin(DBG_IO2_GPIO_Port, DBG_IO2_Pin);
-		// format every sample into a line and print it onto the SD card. (single utoa's are ~50% faster than one sprintf)
-		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, "#B;");	// Block Number
-		utoa(TotalWrittenBlocks, LogWriteBfr, 10);
+	// Group 2: bytes 3..5 -> 4 chars
+	const uint32_t g1 = (static_cast<uint32_t>(src[3]) << 16) |
+	                    (static_cast<uint32_t>(src[4]) << 8)  |
+	                     static_cast<uint32_t>(src[5]);
+	dst[4] = kB64[(g1 >> 18) & 0x3FU];
+	dst[5] = kB64[(g1 >> 12) & 0x3FU];
+	dst[6] = kB64[(g1 >> 6)  & 0x3FU];
+	dst[7] = kB64[ g1        & 0x3FU];
+
+	// Group 3: bytes 6..7 (2 bytes) -> 3 chars + '=' padding
+	const uint32_t g2 = (static_cast<uint32_t>(src[6]) << 16) |
+	                    (static_cast<uint32_t>(src[7]) << 8);
+	dst[8]  = kB64[(g2 >> 18) & 0x3FU];
+	dst[9]  = kB64[(g2 >> 12) & 0x3FU];
+	dst[10] = kB64[(g2 >> 6)  & 0x3FU];
+	dst[11] = '=';
+}
+#endif
+
+static int WriteAdcBlockPayload(uint8_t ReadBlock, uint32_t TotalWrittenBlocks,
+                                uint16_t Block_Start, uint16_t Block_End)
+{
+#if ADC_LOG_FORMAT == ADC_LOG_FMT_DECIMAL
+	int LFS_ret = LFS_WRITE_STRING(&littlefs, &file, "#B;");
+	utoa(TotalWrittenBlocks, LogWriteBfr, 10);
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";\n");
+
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, "#P;");
+	utoa(ADC_PGA_Setting[ReadBlock], LogWriteBfr, 10);
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";\n");
+
+	union ADC_conv ADC_RegVal;
+	for (uint16_t ADC_Idx = Block_Start; ADC_Idx < Block_End; ADC_Idx++) {
+		ADC_RegVal.ADC_Reg = ADC_Buffer12[ADC_Idx];
+		utoa(ADC_RegVal.ADC_Val[0], LogWriteBfr, 10);
+		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
+		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";");
+
+		utoa(ADC_RegVal.ADC_Val[1], LogWriteBfr, 10);
+		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
+		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";");
+
+		ADC_RegVal.ADC_Reg = ADC_Buffer34[ADC_Idx];
+		utoa(ADC_RegVal.ADC_Val[0], LogWriteBfr, 10);
+		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
+		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";");
+		utoa(ADC_RegVal.ADC_Val[1], LogWriteBfr, 10);
 		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
 		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";\n");
-    
-		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, "#P;");	// PGA Setting
-		utoa(ADC_PGA_Setting[ReadBlock], LogWriteBfr, 10);
-		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
-		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";\n");
+	}
+	return LFS_ret;
 
-		union ADC_conv ADC_RegVal;
-		for (uint16_t ADC_Idx = Block_Start; ADC_Idx < Block_End; ADC_Idx++){
-			ADC_RegVal.ADC_Reg = ADC_Buffer12[ADC_Idx];
-			utoa(ADC_RegVal.ADC_Val[0], LogWriteBfr, 10);
-			LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
-			LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";");
+#elif ADC_LOG_FORMAT == ADC_LOG_FMT_HEX4
+	int LFS_ret = LFS_WRITE_STRING(&littlefs, &file, "#B;");
+	utoa(TotalWrittenBlocks, LogWriteBfr, 10);
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";\n");
 
-			utoa(ADC_RegVal.ADC_Val[1], LogWriteBfr, 10);
-			LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
-			LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";");
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, "#P;");
+	utoa(ADC_PGA_Setting[ReadBlock], LogWriteBfr, 10);
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";\n");
 
-			ADC_RegVal.ADC_Reg = ADC_Buffer34[ADC_Idx];
-			utoa(ADC_RegVal.ADC_Val[0], LogWriteBfr, 10);
-			LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
-			LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";");
-			utoa(ADC_RegVal.ADC_Val[1], LogWriteBfr, 10);
-			LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
-			LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";\n");
+	constexpr size_t kLineLen = 17U;
+	size_t bfr_used = 0U;
+	union ADC_conv ADC_RegVal;
+
+	for (uint16_t ADC_Idx = Block_Start; ADC_Idx < Block_End; ADC_Idx++) {
+		if ((bfr_used + kLineLen) > static_cast<size_t>(TX_BFR_SIZE)) {
+			LFS_ret = lfs_file_write(&littlefs, &file, LogWriteBfr, bfr_used);
+			bfr_used = 0U;
+			if (LFS_ret < 0) {
+				return LFS_ret;
+			}
 		}
 
-		if (LFS_ret < 0){
-			GlobalWriteErrorFlag = 1;
-		}
+		char *line = &LogWriteBfr[bfr_used];
+		ADC_RegVal.ADC_Reg = ADC_Buffer12[ADC_Idx];
+		WriteU16Hex4(&line[0], ADC_RegVal.ADC_Val[0]);
+		WriteU16Hex4(&line[4], ADC_RegVal.ADC_Val[1]);
 
-		//LL_GPIO_ResetOutputPin(DBG_IO2_GPIO_Port, DBG_IO2_Pin);
-		return 1;
+		ADC_RegVal.ADC_Reg = ADC_Buffer34[ADC_Idx];
+		WriteU16Hex4(&line[8], ADC_RegVal.ADC_Val[0]);
+		WriteU16Hex4(&line[12], ADC_RegVal.ADC_Val[1]);
+
+		line[16] = '\n';
+		bfr_used += kLineLen;
 	}
 
+	if (bfr_used > 0U) {
+		LFS_ret = lfs_file_write(&littlefs, &file, LogWriteBfr, bfr_used);
+	}
+	return LFS_ret;
+
+#elif ADC_LOG_FORMAT == ADC_LOG_FMT_BASE64
+	int LFS_ret = LFS_WRITE_STRING(&littlefs, &file, "#B;");
+	utoa(TotalWrittenBlocks, LogWriteBfr, 10);
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";\n");
+
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, "#P;");
+	utoa(ADC_PGA_Setting[ReadBlock], LogWriteBfr, 10);
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
+	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";\n");
+
+	constexpr size_t kLineLen = 13U;	// 12 Base64 chars + '\n'
+	size_t bfr_used = 0U;
+	union ADC_conv ADC_RegVal;
+
+	for (uint16_t ADC_Idx = Block_Start; ADC_Idx < Block_End; ADC_Idx++) {
+		if ((bfr_used + kLineLen) > static_cast<size_t>(TX_BFR_SIZE)) {
+			LFS_ret = lfs_file_write(&littlefs, &file, LogWriteBfr, bfr_used);
+			bfr_used = 0U;
+			if (LFS_ret < 0) {
+				return LFS_ret;
+			}
+		}
+
+		uint8_t raw[8];
+		ADC_RegVal.ADC_Reg = ADC_Buffer12[ADC_Idx];
+		raw[0] = static_cast<uint8_t>(ADC_RegVal.ADC_Val[0] & 0xFFU);
+		raw[1] = static_cast<uint8_t>((ADC_RegVal.ADC_Val[0] >> 8) & 0xFFU);
+		raw[2] = static_cast<uint8_t>(ADC_RegVal.ADC_Val[1] & 0xFFU);
+		raw[3] = static_cast<uint8_t>((ADC_RegVal.ADC_Val[1] >> 8) & 0xFFU);
+
+		ADC_RegVal.ADC_Reg = ADC_Buffer34[ADC_Idx];
+		raw[4] = static_cast<uint8_t>(ADC_RegVal.ADC_Val[0] & 0xFFU);
+		raw[5] = static_cast<uint8_t>((ADC_RegVal.ADC_Val[0] >> 8) & 0xFFU);
+		raw[6] = static_cast<uint8_t>(ADC_RegVal.ADC_Val[1] & 0xFFU);
+		raw[7] = static_cast<uint8_t>((ADC_RegVal.ADC_Val[1] >> 8) & 0xFFU);
+
+		char *line = &LogWriteBfr[bfr_used];
+		EncodeBase64_8Bytes(raw, line);
+		line[12] = '\n';
+		bfr_used += kLineLen;
+	}
+
+	if (bfr_used > 0U) {
+		LFS_ret = lfs_file_write(&littlefs, &file, LogWriteBfr, bfr_used);
+	}
+	return LFS_ret;
+#endif
+}
+
+uint8_t WriteBlockToFile(uint8_t ReadBlock, uint32_t TotalWrittenBlocks)
+{
+	uint16_t Block_Start = ReadBlock * ADC_BFR_SIZE;
+	uint16_t Block_End = (ReadBlock + 1) * ADC_BFR_SIZE;
+	uint16_t DMA_CurrentPos = (ADC_BFR_BLOCKS * ADC_BFR_SIZE) - DMA1_Channel1->CNDTR;
+
+	if ((DMA_CurrentPos > Block_End) || (DMA_CurrentPos < Block_Start)) {
+		LOG_SYS_TIME_TO_FILE(&littlefs, &file, "B");
+		const int LFS_ret = WriteAdcBlockPayload(ReadBlock, TotalWrittenBlocks, Block_Start, Block_End);
+		if (LFS_ret < 0) {
+			GlobalWriteErrorFlag = 1;
+		}
+		return 1;
+	}
 	return 0;
 }
+
+
+
 
 /**************************************************************************/
 /*!
   * @brief  Writes the latest measured temperatures to the logging file
-  * @retval None
+  * @retval uint8_t 1 on completion (sets GlobalWriteErrorFlag on LFS error)
 */
-uint8_t WriteTemperaturesToFile(void){
+/**************************************************************************/
+uint8_t WriteTemperaturesToFile(void)
+{
 	int LFS_ret = 0;
 
 	LOG_SYS_TIME_TO_FILE(&littlefs, &file, "T");
 
+#if ADC_LOG_FORMAT == ADC_LOG_FMT_BASE64
+	uint8_t raw[8] = {0};
+	const uint8_t count = (MAX_TC_DEVICES < 4U) ? static_cast<uint8_t>(MAX_TC_DEVICES) : 4U;
+
+	for (uint8_t TKidx = 0U; TKidx < count; TKidx++) {
+		const uint16_t u = static_cast<uint16_t>(Temp_TypeK_Eights[TKidx]);
+		raw[TKidx * 2U] = static_cast<uint8_t>(u & 0xFFU);
+		raw[TKidx * 2U + 1U] = static_cast<uint8_t>((u >> 8) & 0xFFU);
+	}
+
+	char b64[12];
+	EncodeBase64_8Bytes(raw, b64);
+
+	char line[16];
+	line[0] = '#';
+	line[1] = 'T';
+	line[2] = ';';
+	memcpy(&line[3], b64, sizeof(b64));
+	line[15] = '\n';
+
+	LFS_ret = lfs_file_write(&littlefs, &file, line, sizeof(line));
+	EvalLFSError(LFS_ret);
+#else
 	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, "#T;");
 	EvalLFSError(LFS_ret);
-	for (uint8_t TKidx = 0; TKidx < MAX6675_DEVICES; TKidx++){
-		snprintf(LogWriteBfr, TX_BFR_SIZE, "%.2f", Temp_TypeK[TKidx]);
+
+	for (uint8_t TKidx = 0U; TKidx < MAX_TC_DEVICES; TKidx++) {
+		const float temp_c = MAX6675_EighthsToFloat(Temp_TypeK_Eights[TKidx]);
+		snprintf(LogWriteBfr, TX_BFR_SIZE, "%.2f", temp_c);
 		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, LogWriteBfr);
 		EvalLFSError(LFS_ret);
 		LFS_ret = LFS_WRITE_STRING(&littlefs, &file, ";");
 		EvalLFSError(LFS_ret);
 	}
+
 	LFS_ret = LFS_WRITE_STRING(&littlefs, &file, "\n");
 	EvalLFSError(LFS_ret);
+#endif
 
-	if (LFS_ret < 0){
+	if (LFS_ret < 0) {
 		GlobalWriteErrorFlag = 1;
 	}
-	return 1;
+	return 1U;
 }
+
 
 /**************************************************************************/
 /*!
@@ -676,8 +838,13 @@ uint32_t MeasurementMemoryPrediction(void){
 		SampleTimeSlow = 1U;
 	}
 	DBG_LVL1("Slow sample time %d ms\n", SampleTimeSlow);
-
-	uint32_t BytesPerBlock = (19U * ADC_BFR_SIZE) + 14U;		// assuming 19 bytes per line + 14bytes for the block header
+#if ADC_LOG_FORMAT == ADC_LOG_FMT_DECIMAL
+	uint32_t BytesPerBlock = (22U * ADC_BFR_SIZE) + 14U;		// assuming 22 bytes per line (20 characters + \r\n) + 14bytes for the block header
+#elif ADC_LOG_FORMAT == ADC_LOG_FMT_HEX4
+	uint32_t BytesPerBlock = (18U * ADC_BFR_SIZE) + 14U;		// 18 bytes per line (16 characters + \r\n) + 14bytes for the block header
+#elif ADC_LOG_FORMAT == ADC_LOG_FMT_BASE64
+	uint32_t BytesPerBlock = (14U * ADC_BFR_SIZE) + 14U;		// 14 bytes per line (12 characters + \r\n) + 14bytes for the block header
+#endif
 	DBG_LVL1("Bytes per Block  %d\n", BytesPerBlock);
 
 	uint32_t TotalBlocks = MeasureTime / (SampleTimeSlow * ADC_BFR_SIZE);	// Calculate the total estimated number of blocks
