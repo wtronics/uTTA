@@ -16,34 +16,9 @@
 */
 /**************************************************************************/
 void Init_MAX6675(void){
-
-//	LL_GPIO_InitTypeDef GPIO_InitStruct = {0};
-//
-//  /*Configure GPIO pin : TEMP_SPI_MISO_Pin */
-//  GPIO_InitStruct.Pin = TEMP_SPI_MISO_Pin;
-//  GPIO_InitStruct.Mode = LL_GPIO_MODE_INPUT;
-//  GPIO_InitStruct.Pull = LL_GPIO_PULL_NO;
-//  LL_GPIO_Init(TEMP_SPI_MISO_GPIO_Port, &GPIO_InitStruct);
-//
-//  /*Configure GPIO pins : TEMP_SPI_SCK */
-//  GPIO_InitStruct.Pin = TEMP_SPI_SCK_Pin;
-//  GPIO_InitStruct.Mode = LL_GPIO_OUTPUT_PUSHPULL;
-//  GPIO_InitStruct.Pull = LL_GPIO_PULL_NO;
-//  GPIO_InitStruct.Speed = LL_GPIO_SPEED_FREQ_LOW;
-//  LL_GPIO_Init(TEMP_SPI_SCK_GPIO_Port, &GPIO_InitStruct);
-//
-//  for(uint8_t Idx = 0;Idx<MAX6675_DEVICES;Idx++){
-//	  /*Configure GPIO pins : TEMP_SPI_CSN0 */
-//	  GPIO_InitStruct.Pin = MAX6675_CS_GPIO[Idx].pin;
-//	  GPIO_InitStruct.Mode = LL_GPIO_OUTPUT_PUSHPULL;
-//	  GPIO_InitStruct.Pull = LL_GPIO_PULL_NO;
-//	  GPIO_InitStruct.Speed = LL_GPIO_SPEED_FREQ_LOW;
-//	  LL_GPIO_Init(MAX6675_CS_GPIO[Idx].gpio, &GPIO_InitStruct);
-//  }
-
 	uint8_t i = 0;
-	for(i=0;i<MAX6675_DEVICES;i++){
-		LL_GPIO_SetOutputPin(MAX6675_CS_GPIO[i].gpio, MAX6675_CS_GPIO[i].pin);
+	for(i=0;i<MAX_TC_DEVICES;i++){
+		LL_GPIO_SetOutputPin(MAX_TC_CS_GPIO[i].gpio, MAX_TC_CS_GPIO[i].pin);
 	}
 	LL_GPIO_ResetOutputPin(AUX_SPI_SCK_GPIO_Port, AUX_SPI_SCK_Pin);
 
@@ -52,38 +27,127 @@ void Init_MAX6675(void){
 
 /**************************************************************************/
 /*!
-    @brief  Reads the temperature of the selected MAX6675
-    @param  uint8_t DevNo		// number of the device to read
-    @returns int16_t converted temperature in 0.25°C steps. returns -1 if an error occured
+    @brief  Reads thermocouple measurement data from either MAX6675 or MAX31855 depending on the device configuration
+    @param  DevNo  Number of the device to read.
+    @returns int16_t Temperature in 1/8 °C steps; -1 on open thermocouple,
+             -2 if DevNo is out of range.
 */
 /**************************************************************************/
-float Read_MAX6675(uint8_t DevNo){
-
-	uint16_t result = 0;
-	uint8_t Clk = 0;
-
-	if(DevNo>=MAX6675_DEVICES){
+int16_t Read_TC_Eighths(uint8_t DevNo)
+{
+	if (DevNo >= MAX_TC_DEVICES) {
 		return -2;
 	}
-	LL_GPIO_ResetOutputPin(MAX6675_CS_GPIO[DevNo].gpio, MAX6675_CS_GPIO[DevNo].pin);
 
-	for(Clk = 0; Clk <= 15; Clk++){	//Create some Clock for 16pulses
-		result = result <<1;
+	switch (TC_SensorConfig[DevNo]) {
+		case TC_SENSOR_MAX6675:
+			return Read_MAX6675_Eighths(DevNo);
+		case TC_SENSOR_MAX31855:
+			return Read_MAX31855_Eighths(DevNo);
+		case TC_SENSOR_NONE:
+		default:
+			return 0;
+	}
+}
+
+/**************************************************************************/
+/*!
+    @brief  Reads the temperature of the selected MAX6675 in 1/8 °C steps.
+    @param  DevNo  Number of the device to read.
+    @returns int16_t Temperature in 1/8 °C steps; -1 on open thermocouple,
+             -2 if DevNo is out of range.
+*/
+/**************************************************************************/
+int16_t Read_MAX6675_Eighths(uint8_t DevNo)
+{
+	uint16_t result = 0U;
+
+	if (DevNo >= MAX_TC_DEVICES) {
+		return -2;
+	}
+
+	LL_GPIO_ResetOutputPin(MAX_TC_CS_GPIO[DevNo].gpio, MAX_TC_CS_GPIO[DevNo].pin);
+
+	for (uint8_t clk = 0U; clk < 16U; clk++) {
+		result <<= 1;
 		LL_GPIO_SetOutputPin(AUX_SPI_SCK_GPIO_Port, AUX_SPI_SCK_Pin);
 
-		if(LL_GPIO_IsInputPinSet(AUX_SPI_MISO_GPIO_Port, AUX_SPI_MISO_Pin)){
-			result |=1;
+		if (LL_GPIO_IsInputPinSet(AUX_SPI_MISO_GPIO_Port, AUX_SPI_MISO_Pin)) {
+			result |= 1U;
 		}
 
 		LL_GPIO_ResetOutputPin(AUX_SPI_SCK_GPIO_Port, AUX_SPI_SCK_Pin);
 	}
 
-	if(result & 0x4){
-		return  -1;
+	LL_GPIO_SetOutputPin(MAX_TC_CS_GPIO[DevNo].gpio, MAX_TC_CS_GPIO[DevNo].pin);
+
+	// Bit 2 (0x0004) indicates an open thermocouple input
+	if ((result & 0x0004U) != 0U) {
+		return -1;
 	}
 
-	LL_GPIO_SetOutputPin(MAX6675_CS_GPIO[DevNo].gpio, MAX6675_CS_GPIO[DevNo].pin);
-	result >>= 3;
-
-	return ((float)result)/4.0;
+	// Raw value after shifting out 3 status/dummy bits is in 0.25 °C steps;
+	// shift left by 1 to convert to 1/8 °C steps.
+	const int16_t quarters = (int16_t)(result >> 3);
+	return (int16_t)(quarters << 1);
 }
+
+/**************************************************************************/
+/*!
+    @brief  Reads the thermocouple temperature of the selected MAX31855
+            in 1/8 °C steps (compatible with Read_MAX6675_Eighths).
+    @param  DevNo  Number of the device to read.
+    @returns int16_t Temperature in 1/8 °C steps; -1 on fault (OC/SCG/SCV),
+             -2 if DevNo is out of range.
+*/
+/**************************************************************************/
+int16_t Read_MAX31855_Eighths(uint8_t DevNo)
+{
+	uint32_t raw = 0U;
+
+	if (DevNo >= MAX_TC_DEVICES) {
+		return -2;
+	}
+
+	// Pull CS low to start 32-bit SPI frame
+	LL_GPIO_ResetOutputPin(MAX_TC_CS_GPIO[DevNo].gpio, MAX_TC_CS_GPIO[DevNo].pin);
+
+	for (uint8_t bit = 0U; bit < 32U; bit++) {
+		raw <<= 1;
+		LL_GPIO_SetOutputPin(AUX_SPI_SCK_GPIO_Port, AUX_SPI_SCK_Pin);
+
+		if (LL_GPIO_IsInputPinSet(AUX_SPI_MISO_GPIO_Port, AUX_SPI_MISO_Pin)) {
+			raw |= 1U;
+		}
+
+		LL_GPIO_ResetOutputPin(AUX_SPI_SCK_GPIO_Port, AUX_SPI_SCK_Pin);
+	}
+
+	// Always release CS before evaluating fault bits
+	LL_GPIO_SetOutputPin(MAX_TC_CS_GPIO[DevNo].gpio, MAX_TC_CS_GPIO[DevNo].pin);
+
+	// Bit 16 indicates a fault; bits 2..0 specify OC, SCG, and SCV
+	if ((raw & 0x00010007U) != 0U) {
+		return -1;
+	}
+
+	// Bits 31..18 hold signed 14-bit thermocouple temperature in 0.25 °C steps
+	int32_t tc_quarters = (int32_t)(raw >> 18);
+	if ((tc_quarters & 0x2000) != 0) {
+		tc_quarters |= ~0x3FFF;
+	}
+
+	// Convert 0.25 °C steps to 1/8 °C steps with saturation to int16_t
+	int32_t tc_eighths = tc_quarters * 2;
+	if (tc_eighths > INT16_MAX) {
+		return INT16_MAX;
+	}
+	if (tc_eighths < INT16_MIN) {
+		return INT16_MIN;
+	}
+
+	return (int16_t)(tc_eighths);
+}
+
+
+
