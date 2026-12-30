@@ -200,7 +200,7 @@ class MeasurementInfoWidget(ttk.Frame):
         zth_res = data.zth_result
 
         if hasattr(self, "signal_quality_panel"):
-            print(data.signal_quality)
+            # print(data.signal_quality)
             self.signal_quality_panel.update_from_utta_data(data)
 
         self.out_tpreheat.configure(text=f"{meta.TPreheat:,} s")
