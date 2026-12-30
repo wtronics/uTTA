@@ -39,7 +39,6 @@ extern "C" {
 #define TIM_DBG_PO_Pin LL_GPIO_PIN_10
 #define TIM_DBG_PO_GPIO_Port GPIOA
 
-
 // Enable Powerstage pin
 #define PWSTG_EN_DO_Pin LL_GPIO_PIN_0
 #define PWSTG_EN_DO_GPIO_Port GPIOA
@@ -53,13 +52,11 @@ extern "C" {
 #define PWSTG_PWR_EN_DO_Pin LL_GPIO_PIN_0
 #define PWSTG_PWR_EN_DO_GPIO_Port GPIOB
 
-
 // Amplifier Gain Switching outputs
 #define GAIN_B0_DO_Pin LL_GPIO_PIN_6
 #define GAIN_B0_DO_GPIO_Port GPIOA
 #define GAIN_B1_DO_Pin LL_GPIO_PIN_7
 #define GAIN_B1_DO_GPIO_Port GPIOA
-
 
 // Analog inputs for measurement
 #define PGA_DIODE3_AI_Pin LL_GPIO_PIN_1
@@ -73,7 +70,6 @@ extern "C" {
 #define PGA_DIODE4_AI_Pin LL_GPIO_PIN_15
 #define PGA_DIODE4_AI_GPIO_Port GPIOB
 
-
 // SPI Interface for flash memory
 #define FLASH_SPI_SCK_Pin LL_GPIO_PIN_10
 #define FLASH_SPI_SCK_GPIO_Port GPIOC
@@ -83,7 +79,6 @@ extern "C" {
 #define FLASH_SPI_MOSI_GPIO_Port GPIOC
 #define FLASH_SPI_CS_Pin LL_GPIO_PIN_2
 #define FLASH_SPI_CS_GPIO_Port GPIOD
-
 
 /// Type K temperature sensor  and DAC  SPI + Chip select lines
 // SCK Line
@@ -110,15 +105,11 @@ extern "C" {
 #define AUX_SPI_DAC_CSN_Pin          LL_GPIO_PIN_11
 #define AUX_SPI_DAC_CSN_GPIO_Port    GPIOA
 
-
-
-
 // USART RX/TX pins
 #define USART_TX_Pin LL_GPIO_PIN_2
 #define USART_TX_GPIO_Port GPIOA
 #define USART_RX_Pin LL_GPIO_PIN_3
 #define USART_RX_GPIO_Port GPIOA
-
 
 // External debugger connection
 #define TMS_Pin LL_GPIO_PIN_13
