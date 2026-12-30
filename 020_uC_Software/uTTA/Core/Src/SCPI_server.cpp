@@ -12,9 +12,6 @@
 
 SCPI_Parser my_instrument;
 
-
-
-
 /**************************************************************************/
 /*!
   * @brief Initialize SCPI Server
