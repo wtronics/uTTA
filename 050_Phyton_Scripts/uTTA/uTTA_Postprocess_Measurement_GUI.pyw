@@ -490,7 +490,7 @@ class PostprocessMeasurementApp(ttk.Window):
         """
         self.fitted_rc_results = results
         setattr(self.utta_data, "fitted_rc_results", results)
-        print_emitted_results(results=results)
+        # print_emitted_results(results=results)
 
     def on_closing(self) -> None:
         """Saves settings and destroys window upon application exit."""
