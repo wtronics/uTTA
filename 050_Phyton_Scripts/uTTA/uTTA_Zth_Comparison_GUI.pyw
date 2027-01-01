@@ -7,7 +7,7 @@ Description:    GUI for comparing multiple exported Zth / *.t3i curves on log-lo
 
 Author:         wtronics
 Date:           13.12.2026
-Version:        2.0.0
+Version:        $VERSION$
 """
 
 from typing import Any
