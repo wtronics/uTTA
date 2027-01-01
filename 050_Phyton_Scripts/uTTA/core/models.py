@@ -8,7 +8,7 @@ Description:    Core data structures and metadata containers for uTTA Studio.
 
 Author:         wtronics
 Date:           16.11.2026
-Version:        1.0.0
+Version:        $VERSION$
 """
 
 from collections.abc import Mapping
