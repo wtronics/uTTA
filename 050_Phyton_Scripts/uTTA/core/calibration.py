@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+ 
 """
 Module Name:    calibration.py
 Description:    Routines for processing data related to the calibration
