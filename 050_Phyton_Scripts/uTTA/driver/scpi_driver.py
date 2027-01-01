@@ -206,8 +206,9 @@ class uTTA_Serial_Communication:
         """Serial communication reader loop.
 
         Cyclically reads available bytes from the serial port in large chunks,
-        splits them into lines without copying the full buffer per line, and
-        dispatches them to response_queue, meas_data_queue, or a stream file.
+        splits them strictly on LF ('\\n') boundaries without flushing incomplete
+        lines, and dispatches them to response_queue, meas_data_queue, or a
+        stream file.
         """
         while True:
             with self._state_lock:
@@ -228,18 +229,8 @@ class uTTA_Serial_Communication:
                 continue
 
             if not chunk:
-                # If bytes sit in _rx_buffer without a trailing newline during a command, check them.
-                if self._rx_buffer:
-                    with self._state_lock:
-                        qualifier = self._response_qualifier
-                    if qualifier is not None:
-                        pending = self._rx_buffer.decode("utf-8", errors="replace").strip()
-                        if qualifier.lower() in pending.lower():
-                            self._rx_buffer.clear()
-                            self._handle_rx_line(pending)
                 time.sleep(0.005)
                 continue
-
 
             self._rx_buffer.extend(chunk)
 
@@ -251,64 +242,63 @@ class uTTA_Serial_Communication:
                     break
                 raw_line = self._rx_buffer[start:nl_pos]
                 start = nl_pos + 1
-                last_line = raw_line.decode("utf-8", errors="replace").strip()
-                self._handle_rx_line(last_line)
+                line = raw_line.decode("utf-8", errors="replace").rstrip("\r")
+                self._handle_rx_line(line)
 
             if start > 0:
                 del self._rx_buffer[:start]
 
-    def _handle_rx_line(self, last_line: str) -> None:
-        """Classifies and queues a single received line under state lock.
+    def _handle_rx_line(self, line: str) -> None:
+        """Classifies and queues a single complete received line under state lock.
 
         Args:
-            last_line (str): Stripped UTF-8 line received from the device.
+            line (str): Complete UTF-8 line received from the device without CR/LF.
         """
+        stripped_line = line.strip()
+        if not stripped_line:
+            return
+
         with self._state_lock:
             qualifier = self._response_qualifier
             multiline = self._multiline_response
             stream_file = self._stream_file
 
-            if qualifier is not None and qualifier.lower() in last_line.lower():
-                # Standard command confirmation or expected qualifier received.
+            if qualifier is not None and qualifier.lower() in line.lower():
+                # Expected command response or EOF qualifier received on a complete line.
                 if stream_file is not None:
-                    # Streaming mode: footer line completes the file without joining in RAM.
-                    print(f"Received (stream EOF): \033[95m {last_line} \033[0m")
-                    self.monitor_queue.put(("RX", last_line))
-                    self.response_queue.put(last_line)
+                    print(f"Received (stream EOF): \033[95m {stripped_line} \033[0m")
+                    self.monitor_queue.put(("RX", stripped_line))
+                    self.response_queue.put(stripped_line)
                 elif multiline:
-                    self._multiline_buffer.append(last_line)
+                    self._multiline_buffer.append(stripped_line)
                     self.line_count = len(self._multiline_buffer)
-                    # Join once at completion instead of on every line (avoids O(N^2) overhead).
                     payload = "\n".join(self._multiline_buffer)
                     print(f"Received (multiline, {self.line_count} lines)")
-                    self.monitor_queue.put(("RX", f"<multiline {self.line_count} lines, EOF: {last_line}>"))
+                    self.monitor_queue.put(("RX", f"<multiline {self.line_count} lines, EOF: {stripped_line}>"))
                     self.response_queue.put(payload)
                 else:
-                    print(f"Received: \033[95m {last_line} \033[0m")
-                    self.monitor_queue.put(("RX", last_line))
-                    self.response_queue.put(last_line)
+                    print(f"Received: \033[95m {stripped_line} \033[0m")
+                    self.monitor_queue.put(("RX", stripped_line))
+                    self.response_queue.put(stripped_line)
                 self._reset_rx_state_unlocked()
                 return
 
-            if last_line.startswith("Error"):
-                # Device returned an error message.
-                print(f"\033[91mErr Received: {last_line} \033[0m")
-                self.monitor_queue.put(("ERR", last_line))
-                self.response_queue.put(last_line)
+            if stripped_line.startswith("Error"):
+                print(f"\033[91mErr Received: {stripped_line} \033[0m")
+                self.monitor_queue.put(("ERR", stripped_line))
+                self.response_queue.put(stripped_line)
                 self._reset_rx_state_unlocked()
                 self._measurement_running = scpi_consts.MeasureAction.STOP
                 return
 
-            if last_line.startswith("#M;"):
-                # Continuous measurement data packet.
-                print(f"Meas  Received: \033[94m {last_line} \033[0m")
-                self.monitor_queue.put(("RX", last_line))
-                self.meas_data_queue.put(last_line)
+            if stripped_line.startswith("#M;"):
+                print(f"Meas  Received: \033[94m {stripped_line} \033[0m")
+                self.monitor_queue.put(("RX", stripped_line))
+                self.meas_data_queue.put(stripped_line)
                 return
 
-            if last_line.startswith("Measurement completed!"):
-                # Signal indicating measurement process finish.
-                self.monitor_queue.put(("RX", last_line))
+            if stripped_line.startswith("Measurement completed!"):
+                self.monitor_queue.put(("RX", stripped_line))
                 self._measurement_running = scpi_consts.MeasureAction.STOP
                 return
 
@@ -317,12 +307,13 @@ class uTTA_Serial_Communication:
                 if self._stream_skip_first_line and not self._stream_header_skipped:
                     self._stream_header_skipped = True
                 else:
-                    stream_file.write(f"{last_line}\n")
+                    stream_file.write(f"{stripped_line}\n")
                     self.line_count += 1
             elif multiline:
-                self._multiline_buffer.append(last_line)
+                self._multiline_buffer.append(stripped_line)
                 self.line_count = len(self._multiline_buffer)
 
+                
     def _prepare_and_write(self, cmd: str, resp_qualifier: str | None, multiline_response: bool,
                            stream_file: IO[str] | None = None, skip_first_line: bool = False, ) -> None:
         """Resets response state atomically and writes the SCPI command to UART.
