@@ -7,7 +7,7 @@ Description:    INI configuration loading and saving helpers for processing sett
 
 Author:         wtronics
 Date:           12.12.2026
-Version:        1.0.0
+Version:        $VERSION$
 """
 
 import configparser
