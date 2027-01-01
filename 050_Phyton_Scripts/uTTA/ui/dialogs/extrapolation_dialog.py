@@ -9,7 +9,7 @@ Description:    Interactive dialog window for inspecting and adjusting the early
 Author:         wtronics
 Email:          169440509+wtronics@users.noreply.github.com
 Date:           14.12.2026
-Version:        2.0.0
+Version:        $VERSION$
 
 --------------------------------------------------------------------------
 License:
