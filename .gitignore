@@ -24,3 +24,4 @@
 *.vscode/
 /010_Hardware/070_Simulation/TSP_Calibration_Simulator
 /050_Phyton_Scripts/uTTA/Private
+/050_Phyton_Scripts/uTTA/log
