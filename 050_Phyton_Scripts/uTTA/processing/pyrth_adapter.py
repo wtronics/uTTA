@@ -11,7 +11,7 @@ Description:    Adapter functions bridging uTTA postprocessing data structures
 Author:         wtronics
 Email:          169440509+wtronics@users.noreply.github.com
 Date:           14.12.2026
-Version:        0.1.0
+Version:        $VERSION$
 
 --------------------------------------------------------------------------
 License:
