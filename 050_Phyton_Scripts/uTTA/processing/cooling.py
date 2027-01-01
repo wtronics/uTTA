@@ -9,7 +9,7 @@ Description:    Cooling curve extraction, zero-current detection, heating power
 
 Author:         wtronics
 Date:           12.12.2026
-Version:        1.0.0
+Version:        $VERSION$
 """
 
 import logging
