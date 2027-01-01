@@ -8,7 +8,7 @@ Description:    Orchestrates uTTA measurement import, cooling curve evaluation,
 
 Author:         wtronics
 Date:           13.12.2026
-Version:        2.0.0
+Version:        $VERSION$
 """
 
 import logging
